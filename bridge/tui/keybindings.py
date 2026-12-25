@@ -25,8 +25,19 @@ _CMDS_EXPECTING_ARG = {
 }
 
 
+_APPROVAL_ACTIONS = ("allow_once", "always_allow", "deny")
+
+
 def build_keybindings(sess: Any) -> KeyBindings:
     kb = KeyBindings()
+
+    def _approval_nav_active() -> bool:
+        return (
+            bool(sess.pending_approval.get("active"))
+            and not sess.trace_overlay_open
+            and sess.input_buffer is not None
+            and not sess.input_buffer.text
+        )
 
     def _apply_completion_only(buf: Buffer, *, sync_fallback: bool = False) -> bool:
         cs = buf.complete_state
@@ -60,6 +71,10 @@ def build_keybindings(sess: Any) -> KeyBindings:
             sess.invalidate()
             return
         buf = event.current_buffer
+        if not buf.text.strip() and bool(sess.pending_approval.get("active")):
+            idx = int(sess.pending_approval.get("selected_idx") or 0) % len(_APPROVAL_ACTIONS)
+            resolve_approval_async(sess, _APPROVAL_ACTIONS[idx])
+            return
         if sess.cli_mod._is_shift_pressed_win32():
             buf.insert_text("\n")
             return
@@ -109,6 +124,10 @@ def build_keybindings(sess: Any) -> KeyBindings:
             sess.trace_overlay_idx = (sess.trace_overlay_idx - 1) % len(sess.turn_history)
             sess.invalidate()
             return
+        if _approval_nav_active():
+            sess.pending_approval["selected_idx"] = (int(sess.pending_approval.get("selected_idx") or 0) - 1) % len(_APPROVAL_ACTIONS)
+            sess.invalidate()
+            return
         buf = event.current_buffer
         cs = buf.complete_state
         if cs and cs.completions:
@@ -125,6 +144,10 @@ def build_keybindings(sess: Any) -> KeyBindings:
     def _on_down(event) -> None:
         if sess.trace_overlay_open and sess.turn_history:
             sess.trace_overlay_idx = (sess.trace_overlay_idx + 1) % len(sess.turn_history)
+            sess.invalidate()
+            return
+        if _approval_nav_active():
+            sess.pending_approval["selected_idx"] = (int(sess.pending_approval.get("selected_idx") or 0) + 1) % len(_APPROVAL_ACTIONS)
             sess.invalidate()
             return
         buf = event.current_buffer
@@ -198,23 +221,21 @@ def build_keybindings(sess: Any) -> KeyBindings:
         nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "ask"
         threading.Thread(target=set_permission_mode_sync, args=(sess, nxt), kwargs={"silent": True}, daemon=True).start()
 
-    approval_filter = Condition(
-        lambda: bool(sess.pending_approval.get("active"))
-        and sess.input_buffer is not None
-        and not sess.input_buffer.text
-        and not sess.trace_overlay_open
-    )
+    approval_filter = Condition(_approval_nav_active)
 
-    @kb.add("y", filter=approval_filter, eager=True)
-    def _on_approve_once(event) -> None:
+    @kb.add("1", filter=approval_filter, eager=True)
+    def _on_approve_opt_1(event) -> None:
+        sess.pending_approval["selected_idx"] = 0
         resolve_approval_async(sess, "allow_once")
 
-    @kb.add("a", filter=approval_filter, eager=True)
-    def _on_approve_always(event) -> None:
+    @kb.add("2", filter=approval_filter, eager=True)
+    def _on_approve_opt_2(event) -> None:
+        sess.pending_approval["selected_idx"] = 1
         resolve_approval_async(sess, "always_allow")
 
-    @kb.add("n", filter=approval_filter, eager=True)
-    def _on_approve_deny(event) -> None:
+    @kb.add("3", filter=approval_filter, eager=True)
+    def _on_approve_opt_3(event) -> None:
+        sess.pending_approval["selected_idx"] = 2
         resolve_approval_async(sess, "deny")
 
     @kb.add("c-v", eager=True)

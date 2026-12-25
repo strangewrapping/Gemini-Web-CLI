@@ -258,3 +258,24 @@ def test_turn_timeout_pauses_while_waiting_for_approval(monkeypatch):
     events = asyncio.run(collect())
     assert not any(e["kind"] == "error" for e in events)
     assert any(e["kind"] == "done" and e["final_text"] == "Approved OK" for e in events)
+
+
+def test_tui_approval_selector_renders_three_selectable_options():
+    from bridge import cli as cli_mod
+    from bridge.tui.bars import build_approval_bar
+
+    sess = SimpleNamespace(
+        cli_mod=cli_mod,
+        pending_approval={
+            "active": True,
+            "toolName": "file write",
+            "appName": "Local Shell Mcp",
+            "detail": "Main.java",
+            "selected_idx": 1,
+        },
+    )
+    frags = build_approval_bar(sess)
+    rendered = "".join(t[1] for t in frags)
+    assert "file write" in rendered
+    assert "1." in rendered and "2." in rendered and "3." in rendered
+    assert "❯" in rendered
