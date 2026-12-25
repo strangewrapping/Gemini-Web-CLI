@@ -1,0 +1,238 @@
+"""SSE turn streaming worker for the full-screen TUI."""
+
+from __future__ import annotations
+
+import codecs
+import json
+import re
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
+
+from bridge.i18n import t
+
+from .code_cards import TuiMarkdownStreamer
+from .turn_ui import (
+    emit_settlement_and_hints,
+    emit_tool_event,
+    record_thought_steps,
+    start_lsm_status_watcher,
+)
+
+
+def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
+    """Send a prompt over Gemini v1beta SSE and stream thoughts, tools, and Markdown."""
+    console = sess.make_console()
+    prepared = sess.feature_router.preprocess_prompt(prompt_text, console)
+    sess.writer.flush()
+
+    url = f"{sess.base_url}/v1beta/models/gemini-web:streamGenerateContent?alt=sse"
+    headers = {"x-goog-api-key": sess.token, "Content-Type": "application/json"}
+    payload = {"contents": [{"role": "user", "parts": [{"text": prepared}]}]}
+
+    expand_thoughts = sess.trace_mode == "expanded"
+    hide_thoughts = sess.trace_mode == "hidden"
+    streamer = TuiMarkdownStreamer(
+        sess.transcript,
+        sess.cli_mod,
+        on_copy_code=lambda lang, code: sess.show_toast(
+            f"✓ 已复制 {lang} 代码块 ({len(code.splitlines())} 行 / {len(code)} 字)"
+        ),
+        code_blocks_store=sess.code_blocks_history,
+    )
+    thought_buf = ""
+    thought_steps: List[str] = []
+    emitted_milestones: set[str] = set()
+    emitted_tool_keys: set[str] = set()
+    thought_started: Optional[float] = None
+    thought_elapsed = 0
+    in_expanded_thought = False
+    has_answer = False
+    has_output = False
+    answer_chunks: List[str] = []
+    last_usage_meta: Optional[Dict[str, Any]] = None
+    sess.pending_approval["active"] = False
+
+    with sess.busy_lock:
+        sess.busy_state["phase"] = "Thinking"
+        sess.busy_state["detail"] = ""
+        sess.busy_state["started_at"] = time.monotonic()
+        sess.busy_state["stream_client"] = None
+        sess.busy_state["stream_resp"] = None
+        abort_ev: threading.Event = sess.busy_state["abort"]
+        abort_ev.clear()
+    sess.invalidate()
+
+    started_at = time.monotonic()
+    lsm_stop = threading.Event()
+    start_lsm_status_watcher(sess, lsm_stop)
+
+    try:
+        with httpx.Client(trust_env=False) as stream_client:
+            with sess.busy_lock:
+                sess.busy_state["stream_client"] = stream_client
+            with stream_client.stream("POST", url, headers=headers, json=payload, timeout=None) as resp:
+                with sess.busy_lock:
+                    sess.busy_state["stream_resp"] = resp
+                if resp.status_code != 200:
+                    err_body = resp.read().decode("utf-8", errors="replace")
+                    console.print(f"[bold #ef4444]HTTP {resp.status_code}:[/] {err_body}")
+                    sess.writer.flush()
+                    return 1, ""
+
+                buf = ""
+                decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                for chunk_bytes in resp.iter_bytes(chunk_size=128):
+                    if abort_ev.is_set():
+                        streamer.flush()
+                        try:
+                            stream_client.post(f"{sess.base_url}/api/turn/stop", timeout=3.0)
+                        except Exception:
+                            pass
+                        with sess.busy_lock:
+                            is_steering = bool(sess.busy_state.get("steering"))
+                        if not is_steering:
+                            console.print(t("cli.stream.aborted"))
+                            sess.writer.flush()
+                        return 130, "".join(answer_chunks)
+                    if not chunk_bytes:
+                        continue
+                    buf += decoder.decode(chunk_bytes, final=False)
+                    while "\n" in buf:
+                        line, buf = buf.split("\n", 1)
+                        line = line.strip()
+                        if not line or not line.startswith("data: "):
+                            continue
+                        try:
+                            frame = json.loads(line[6:])
+                        except Exception:
+                            continue
+
+                        if isinstance(frame.get("usageMetadata"), dict):
+                            last_usage_meta = frame["usageMetadata"]
+
+                        b_ev = frame.get("bridgeEvent")
+                        if isinstance(b_ev, dict) and b_ev.get("type") == "TOOL_EVENT":
+                            has_output = True
+                            emit_tool_event(sess, b_ev, started_at, emitted_tool_keys)
+                            continue
+
+                        for cand in frame.get("candidates") or []:
+                            for part in (cand.get("content") or {}).get("parts") or []:
+                                txt = part.get("text")
+                                if not txt:
+                                    continue
+                                has_output = True
+                                if part.get("thought"):
+                                    if thought_started is None:
+                                        thought_started = time.monotonic()
+                                    thought_buf += txt
+                                    thought_steps = record_thought_steps(thought_buf)
+                                    latest = thought_steps[-1] if thought_steps else ""
+                                    with sess.busy_lock:
+                                        sess.busy_state["phase"] = "Thinking"
+                                        sess.busy_state["detail"] = latest
+                                    if not hide_thoughts:
+                                        if expand_thoughts:
+                                            if not in_expanded_thought:
+                                                sess.transcript.append_ansi_lines("\033[1;38;2;34;211;238m✦\033[0m \033[1;38;2;192;132;252mThinking\033[0m")
+                                                in_expanded_thought = True
+                                            for tln in txt.splitlines():
+                                                if tln.strip():
+                                                    sess.transcript.append_ansi_lines(f"\033[38;2;124;58;237m  │ \033[38;2;165;180;252m{tln}\033[0m")
+                                        elif (
+                                            latest
+                                            and latest not in emitted_milestones
+                                            and len(emitted_milestones) < 12
+                                            and not re.match(r"^(?:正在连接|connecting to|connected to|local\s*shell\s*mcp)\b", latest, re.IGNORECASE)
+                                        ):
+                                            emitted_milestones.add(latest)
+                                            short_m = sess.cli_mod._truncate_for_cols(latest, 86)
+                                            c_m = "\033[38;2;124;58;237m  · \033[38;2;100;100;110m" if sess.cli_mod.get_ui_theme() == "light" else "\033[38;2;168;85;247m  · \033[38;2;148;163;184m"
+                                            sess.transcript.append_ansi_lines(f"{c_m}{short_m}\033[0m")
+                                    sess.invalidate()
+                                else:
+                                    if not has_answer:
+                                        if thought_started is not None:
+                                            thought_elapsed = max(1, int(time.monotonic() - thought_started))
+                                        if thought_steps and not expand_thoughts and not hide_thoughts:
+                                            sess.transcript.append_ansi_lines(
+                                                f"\033[38;2;244;114;182m✦\033[0m \033[38;2;148;163;184m"
+                                                f"Thought for {thought_elapsed}s · {len(thought_steps)} steps "
+                                                f"({t('cli.trace.hint_expand')})\033[0m\n"
+                                            )
+                                        elif in_expanded_thought:
+                                            sess.transcript.append_ansi_lines("")
+                                        has_answer = True
+                                        with sess.busy_lock:
+                                            sess.busy_state["phase"] = "Generating"
+                                            sess.busy_state["detail"] = ""
+                                        sess.invalidate()
+                                    answer_chunks.append(txt)
+                                    if len(txt) <= 8 or streamer.is_inside_collapsed_code():
+                                        streamer.feed(txt)
+                                    else:
+                                        t_len = len(txt)
+                                        step, delay = (3, 0.018) if t_len <= 90 else ((6, 0.016) if t_len <= 280 else (14, 0.014))
+                                        pos_p = 0
+                                        while pos_p < t_len:
+                                            if abort_ev.is_set():
+                                                break
+                                            if streamer.is_inside_collapsed_code():
+                                                streamer.feed(txt[pos_p:])
+                                                break
+                                            end_p = min(t_len, pos_p + step)
+                                            streamer.feed(txt[pos_p:end_p])
+                                            pos_p = end_p
+                                            if pos_p < t_len:
+                                                time.sleep(delay)
+                buf += decoder.decode(b"", final=True)
+
+        streamer.flush()
+        if not has_answer and thought_steps and not expand_thoughts and not hide_thoughts:
+            thought_elapsed = max(1, int(time.monotonic() - (thought_started or started_at)))
+            sess.transcript.append_ansi_lines(
+                f"\033[38;2;244;114;182m✦\033[0m \033[38;2;148;163;184m"
+                f"Thought for {thought_elapsed}s · {len(thought_steps)} steps "
+                f"({t('cli.trace.hint_expand')})\033[0m"
+            )
+        if not has_output:
+            sess.transcript.append_ansi_lines("\033[38;2;100;116;139m(empty response)\033[0m")
+
+        ans_md = "".join(answer_chunks)
+        emit_settlement_and_hints(sess, prepared, ans_md, max(0.1, time.monotonic() - started_at), last_usage_meta)
+        if ans_md.strip():
+            sess.answer_history.append({"prompt": prompt_text, "answer": ans_md.strip()})
+        if thought_steps:
+            sess.turn_history.append(
+                {
+                    "turn_no": len(sess.turn_history) + 1,
+                    "prompt": prepared,
+                    "steps": list(thought_steps),
+                    "elapsed_s": thought_elapsed or max(1, int(time.monotonic() - started_at)),
+                }
+            )
+        return 0, ans_md
+    except Exception as exc:
+        streamer.flush()
+        if abort_ev.is_set():
+            with sess.busy_lock:
+                is_steering = bool(sess.busy_state.get("steering"))
+            if not is_steering:
+                console.print(t("cli.stream.aborted"))
+                sess.writer.flush()
+            return 130, "".join(answer_chunks)
+        console.print(f"\n[bold #ef4444]Bridge connection error:[/] {exc}")
+        sess.writer.flush()
+        return 1, ""
+    finally:
+        lsm_stop.set()
+        sess.pending_approval["active"] = False
+        with sess.busy_lock:
+            sess.busy_state["stream_resp"] = None
+            sess.busy_state["stream_client"] = None
+        with sess.state_lock:
+            sess.state_cache["data"] = sess.cli_mod.fetch_state(sess.client, sess.base_url)
+            sess.state_cache["ts"] = time.monotonic()
