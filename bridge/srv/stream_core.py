@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import sys
 from pathlib import Path
@@ -14,14 +15,15 @@ from .formatters import context_guard_footer
 from .handoff import _build_preview_from_messages, perform_handoff
 from .slash_handlers import handle_handoff_config_subcmd, handle_prelock_slash
 from .stream_guarded import stream_guarded_turn
-from .turn_engine import _should_apply_prefix, apply_post_turn_lifecycle, schedule_post_turn_usage_sync
+from .turn_engine import _should_apply_prefix, apply_post_turn_lifecycle, execute_web_turn as _raw_exec_turn, schedule_post_turn_usage_sync
 
 logger = logging.getLogger("gemini_bridge")
 
 
-def _get_exec_turn():
+def _get_exec_turn(state: Any):
     srv = sys.modules.get("bridge.server")
-    return getattr(srv, "execute_web_turn")
+    fn = getattr(srv, "execute_web_turn", None) if srv is not None else None
+    return fn if callable(fn) else functools.partial(_raw_exec_turn, state)
 
 
 async def stream_turn_chunks(
@@ -68,7 +70,7 @@ async def stream_turn_chunks(
         yield build_gemini_chunk("**Gemini Web tab is busy generating another response.** Please wait a moment and try again.", finish_reason="STOP", model_version=model_alias)
         return
 
-    exec_turn = _get_exec_turn()
+    exec_turn = _get_exec_turn(state)
     async with state.turn_lock:
         ext = state.get_active_extension()
         if ext is None:

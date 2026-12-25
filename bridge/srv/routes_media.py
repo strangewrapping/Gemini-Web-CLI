@@ -73,7 +73,14 @@ async def upload_media_impl(state: Any, *, file: UploadFile, inject: bool = True
 def register_media_routes(app: FastAPI, state: Any) -> None:
     def _open_local(path: Path):
         srv = sys.modules.get("bridge.server")
-        return srv.open_local_path(path)
+        fn = getattr(srv, "open_local_path", None) if srv is not None else None
+        if callable(fn):
+            return fn(path)
+        import os
+        if hasattr(os, "startfile"):
+            os.startfile(str(path))  # type: ignore[attr-defined]
+            return True, ""
+        return False, "open_local_path unavailable"
 
     def _media_dir() -> Path:
         srv = sys.modules.get("bridge.server")

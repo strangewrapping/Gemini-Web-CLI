@@ -11,6 +11,12 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+PROJECT_ROOT = Path(os.environ.get("GEMINI_BRIDGE_ROOT", Path(__file__).resolve().parent.parent)).resolve()
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+if __name__ == "__main__":
+    sys.modules.setdefault("bridge.server", sys.modules[__name__])
+
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -50,7 +56,6 @@ from bridge.srv.stream_core import stream_turn_chunks as _stream_turn_chunks
 from bridge.srv.turn_engine import execute_web_turn as _execute_web_turn
 from bridge.srv.ws_extension import register_ws_routes
 
-PROJECT_ROOT = Path(os.environ.get("GEMINI_BRIDGE_ROOT", Path(__file__).resolve().parent.parent)).resolve()
 CONFIG_PATH = PROJECT_ROOT / "config.json"
 SECRETS_PATH = PROJECT_ROOT / "secrets.json"
 MEDIA_DIR = PROJECT_ROOT / "media"
