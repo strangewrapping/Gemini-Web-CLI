@@ -169,3 +169,35 @@ def test_small_final_text_reflow_is_reconciled_by_server(monkeypatch):
     events = asyncio.run(collect())
     deltas = [e["text"] for e in events if e["kind"] == "delta"]
     assert deltas == ["abc", "d**e**"]
+
+
+def test_handoff_aborts_cleanly_when_new_chat_fails(tmp_path, monkeypatch):
+    ext = SimpleNamespace(
+        profile_id="default",
+        editor_ready=True,
+        url="https://gemini.google.com/app/oldconv1234",
+        last_seen=1,
+        active_model="Neon",
+    )
+    monkeypatch.setattr(server, "HANDOFFS_DIR", tmp_path / "handoffs")
+    (tmp_path / "handoffs").mkdir()
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(
+        server.state,
+        "send_ext_request",
+        AsyncMock(side_effect=[
+            {"type": "CONVERSATION_EXTRACTED", "ok": True, "url": ext.url, "title": "Old", "messages": []},
+            {"type": "NEW_CHAT_DONE", "ok": False, "error": "page busy"},
+            {"type": "NEW_CHAT_DONE", "ok": False, "error": "page busy"},
+        ]),
+    )
+
+    async def fake_exec(*_a, **_kw):
+        yield {"kind": "delta", "text": "Summary OK"}
+        yield {"kind": "done", "final_text": "Summary OK"}
+
+    monkeypatch.setattr(server, "execute_web_turn", fake_exec)
+    ok, err, path = asyncio.run(server.perform_handoff(ext))
+    assert ok is False
+    assert "无法切换到全新空白对话" in err
+    assert Path(path).exists()

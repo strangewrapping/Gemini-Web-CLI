@@ -202,7 +202,9 @@ async def stream_turn_chunks(
             elif ev["kind"] == "error":
                 code = ev.get("code", "error")
                 hint = "\n\n> Your last prompt was cached. Run `/handoff` or `/new` to open a fresh chat." if code == "context_limit" else ""
-                yield build_gemini_chunk(f"\n\n**Gemini Web Error (`{code}`):** {ev.get('error')}{hint}", finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)
+                err_chunk = build_gemini_chunk(f"\n\n**Gemini Web Error (`{code}`):** {ev.get('error')}{hint}", finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)
+                err_chunk["bridgeError"] = {"code": str(code), "error": str(ev.get("error") or "")}
+                yield err_chunk
                 return
             elif ev["kind"] == "done":
                 in_t, out_t = int(ev.get("in_tokens") or 0), int(ev.get("out_tokens") or 0)

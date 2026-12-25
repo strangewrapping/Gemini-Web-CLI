@@ -53,6 +53,7 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
     has_output = False
     answer_chunks: List[str] = []
     last_usage_meta: Optional[Dict[str, Any]] = None
+    bridge_error: Optional[Dict[str, Any]] = None
     sess.pending_approval["active"] = False
 
     with sess.busy_lock:
@@ -112,6 +113,8 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
 
                         if isinstance(frame.get("usageMetadata"), dict):
                             last_usage_meta = frame["usageMetadata"]
+                        if isinstance(frame.get("bridgeError"), dict):
+                            bridge_error = frame["bridgeError"]
 
                         b_ev = frame.get("bridgeEvent")
                         if isinstance(b_ev, dict) and b_ev.get("type") == "TOOL_EVENT":
@@ -202,7 +205,14 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
             sess.transcript.append_ansi_lines("\033[38;2;100;116;139m(empty response)\033[0m")
 
         ans_md = "".join(answer_chunks)
-        emit_settlement_and_hints(sess, prepared, ans_md, max(0.1, time.monotonic() - started_at), last_usage_meta)
+        emit_settlement_and_hints(
+            sess,
+            prepared,
+            ans_md,
+            max(0.1, time.monotonic() - started_at),
+            last_usage_meta,
+            had_error=bool(bridge_error),
+        )
         if ans_md.strip():
             sess.answer_history.append({"prompt": prompt_text, "answer": ans_md.strip()})
         if thought_steps:

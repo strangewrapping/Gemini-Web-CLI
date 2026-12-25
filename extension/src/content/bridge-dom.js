@@ -67,20 +67,10 @@
     }
 
     if (msg.type === 'BRIDGE_STOP_TURN') {
-      let clicked = false;
-      const candidates = document.querySelectorAll(
-        'button[aria-label*="Stop" i], button[aria-label*="Cancel" i], button[aria-label*="停止"], button[aria-label*="取消"], button.stop, button.send-button'
-      );
-      for (const el of candidates) {
-        if (D.isStopButtonElement(el)) {
-          D.dispatchRealClick(el);
-          clicked = true;
-          break;
-        }
-      }
-      if (D.state.activeTurn) D.state.activeTurn.cancel('Interrupted by user');
-      sendResponse({ ok: true, clickedStop: clicked });
-      return false;
+      D.stopTurnWithApprovalCleanup()
+        .then(function (r) { sendResponse(r); })
+        .catch(function (e) { sendResponse({ ok: false, clickedStop: false, deniedApproval: false, error: String(e && e.message || e) }); });
+      return true;
     }
 
     if (msg.type === 'BRIDGE_SEND_PROMPT') {

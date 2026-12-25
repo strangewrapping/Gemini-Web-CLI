@@ -217,7 +217,13 @@
         });
       } else if (type === 'STOP_TURN') {
         const resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_STOP_TURN' });
-        W.wsSend({ type: 'STOP_TURN_RESULT', requestId: msg.requestId || null, ok: !!(resp && resp.ok), clickedStop: !!(resp && resp.clickedStop) });
+        W.wsSend({
+          type: 'STOP_TURN_RESULT',
+          requestId: msg.requestId || null,
+          ok: !!(resp && resp.ok),
+          clickedStop: !!(resp && resp.clickedStop),
+          deniedApproval: !!(resp && resp.deniedApproval)
+        });
       } else if (type === 'INSPECT_DOM') {
         const resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_INSPECT_DOM', payload: msg });
         W.wsSend({ type: 'DOM_INSPECT_RESULT', requestId: msg.requestId || null, data: resp || {} });

@@ -102,14 +102,15 @@
   }
 
   function isStopButtonElement(el) {
-    if (!el || !isVisible(el)) return false;
+    if (!el || !isCssVisible(el)) return false;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
     const aria = normText(el.getAttribute('aria-label') || el.getAttribute('mattooltip') || '').toLowerCase();
     if (/(^|\b)(stop|cancel)(\s*(response|generating|task))?(\b|$)|停止(生成|回答|任务)?|取消任务/.test(aria)) return true;
     const stopIcons = el.querySelectorAll(
       '.stop-icon, mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"], mat-icon[fonticon="stop_circle"], mat-icon[data-mat-icon-name="stop_circle"]'
     );
     for (const ic of stopIcons) {
-      if (isVisible(ic)) return true;
+      if (isCssVisible(ic)) return true;
     }
     return false;
   }
@@ -138,10 +139,10 @@
 
   function isStopButtonVisible() {
     const candidates = document.querySelectorAll(
-      'button[aria-label*="Stop" i], button[aria-label*="停止"], button.stop, .stop-icon, mat-icon[fonticon="stop"], button.send-button'
+      'button[aria-label*="Stop" i], button[aria-label*="Cancel" i], button[aria-label*="停止"], button[aria-label*="取消"], button.stop, .stop-icon, mat-icon[fonticon="stop"], button.send-button, [data-test-id="stop-button"]'
     );
     for (const el of candidates) {
-      if (!isVisible(el)) continue;
+      if (!isCssVisible(el)) continue;
       if (isStopButtonElement(el)) return true;
     }
     return false;
@@ -188,14 +189,14 @@
       'mat-progress-bar, mat-progress-spinner, [role="progressbar"], .loading-indicator, .tool-loading, .image-loader, .shimmer, [aria-busy="true"]'
     );
     for (const sp of spinners) {
-      if (!isVisible(sp)) continue;
+      if (!isCssVisible(sp)) continue;
       if (container && !container.contains(sp)) continue;
       return true;
     }
     if (container) {
       const chips = container.querySelectorAll('tool-call-card, .tool-call-status, .thinking-indicator, model-thoughts[aria-busy="true"]');
       for (const ch of chips) {
-        if (!isVisible(ch)) continue;
+        if (!isCssVisible(ch)) continue;
         const txt = normText(ch.textContent).toLowerCase();
         if (/(running|calling|executing|searching|loading|正在运行|正在调用|思考中)/.test(txt)) {
           if (ch.querySelector('svg, mat-progress-spinner, .spinner, [class*="spin"], [class*="pulse"]')) {

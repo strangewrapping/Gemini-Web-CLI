@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import sys
@@ -211,12 +212,24 @@ async def perform_handoff(state: Any, ext: ExtensionConnection, execute_web_turn
         archive_path_str = str(archive_file.resolve())
 
     new_url = "https://gemini.google.com/app"
-    try:
-        opened = await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=25.0)
-        if isinstance(opened, dict) and opened.get("url"):
-            new_url = str(opened["url"])
-    except Exception as exc:
-        logger.warning("NEW_CHAT after handoff returned warning: %s", exc)
+    new_chat_ok = False
+    new_chat_err = ""
+    for nc_attempt in range(2):
+        try:
+            opened = await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=30.0)
+            if isinstance(opened, dict) and opened.get("type") == "NEW_CHAT_DONE" and opened.get("ok"):
+                new_chat_ok = True
+                if opened.get("url"):
+                    new_url = str(opened["url"])
+                break
+            new_chat_err = str((opened or {}).get("error") or "NEW_CHAT did not confirm ready")
+        except Exception as exc:
+            new_chat_err = str(exc)
+        if nc_attempt == 0:
+            await asyncio.sleep(1.0)
+    if not new_chat_ok:
+        logger.warning("NEW_CHAT after handoff failed: %s", new_chat_err)
+        return False, f"已保存交接包，但无法切换到全新空白对话 ({new_chat_err})。", str(handoff_file.resolve())
 
     old_deleted = False
     delete_error = ""
@@ -228,6 +241,7 @@ async def perform_handoff(state: Any, ext: ExtensionConnection, execute_web_turn
                 delete_error = str(del_resp.get("error") or "Delete conversation returned false")
         except Exception as exc:
             delete_error = str(exc)
+    await asyncio.sleep(0.5)
 
     state.session.reset()
     ext.url = new_url
