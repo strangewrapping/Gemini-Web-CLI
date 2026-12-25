@@ -44,20 +44,23 @@ def set_permission_mode_sync(sess: Any, mode: str, *, silent: bool = False) -> N
 
 def resolve_approval_async(sess: Any, action: str) -> None:
     act_labels = {"allow_once": "允许一次", "always_allow": "始终允许", "deny": "已拒绝"}
+    sess.pending_approval["active"] = False
+    sess.invalidate()
 
     def _worker() -> None:
         try:
             r = sess.client.post(f"{sess.base_url}/api/tool/approve", json={"action": action}, timeout=10.0)
             ok = r.status_code == 200 and bool((r.json() or {}).get("ok"))
             if ok:
-                sess.pending_approval["active"] = False
                 sess.transcript.append_ansi_lines(
                     f"\033[38;2;74;222;128m  ↳ 审批操作: {act_labels.get(action, action)}\033[0m"
                 )
                 sess.show_toast(f"✓ 审批已执行: {act_labels.get(action, action)}")
             else:
+                sess.pending_approval["active"] = True
                 sess.show_toast("未找到可点击的审批按钮（可输入 /browser 查看网页）")
         except Exception as exc:
+            sess.pending_approval["active"] = True
             sess.show_toast(f"审批请求失败: {exc}")
         sess.invalidate()
 

@@ -57,7 +57,7 @@ def run_fullscreen_tui(cli_mod: Any, client: httpx.Client, base_url: str, token:
     body = HSplit([
         Window(content=sess.transcript, wrap_lines=False, always_hide_cursor=True),
         ConditionalContainer(
-            content=Window(height=1, content=FormattedTextControl(lambda: build_approval_bar(sess))),
+            content=Window(height=5, content=FormattedTextControl(lambda: build_approval_bar(sess)), dont_extend_height=True),
             filter=Condition(lambda: bool(sess.pending_approval.get("active"))),
         ),
         Window(height=1, content=FormattedTextControl(lambda: build_workspace_bar(sess))),

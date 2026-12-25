@@ -7,11 +7,13 @@ import time
 from typing import Any, Callable, Dict
 
 from prompt_toolkit.formatted_text import StyleAndTextTuples
+from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style as PTStyle
 from prompt_toolkit.utils import get_cwidth
 
 from bridge.i18n import get_language
 
+from .commands import resolve_approval_async
 from .retheme import format_think_badge
 
 
@@ -34,38 +36,111 @@ def get_inline_hint_text(sess: Any) -> str:
 
 
 def build_approval_bar(sess: Any) -> StyleAndTextTuples:
+    """Render a Claude-Code / Codex-style 3-option interactive approval selector (5 rows)."""
     if not sess.pending_approval.get("active"):
         return []
+    cols = max(56, shutil.get_terminal_size((100, 30)).columns)
     tname = str(sess.pending_approval.get("toolName") or "MCP Tool")
-    detail = str(sess.pending_approval.get("detail") or "")
-    short_d = f" ({detail[:42]})" if detail else ""
+    app_name = str(sess.pending_approval.get("appName") or "Local Shell Mcp")
+    detail = str(sess.pending_approval.get("detail") or "").strip()
+    sel_idx = int(sess.pending_approval.get("selected_idx") or 0) % 3
     is_lt = sess.cli_mod.get_ui_theme() == "light"
     is_en = get_language() == "en"
-    if is_lt:
-        bg = "bg:#fef3c7"
-        return [
-            (f"{bg} bold #92400e", " ⚠  Approval: " if is_en else " ⚠  等待审批: "),
-            (f"{bg} bold #111827", tname),
-            (f"{bg} #52525b", short_d),
-            (f"{bg} #b45309", "  —  "),
-            (f"{bg} bold #047857", "[y] Allow once" if is_en else "[y] 允许一次"),
-            (f"{bg} #71717a", " · "),
-            (f"{bg} bold #2563eb", "[a] Always" if is_en else "[a] 始终允许"),
-            (f"{bg} #71717a", " · "),
-            (f"{bg} bold #dc2626", "[n] Deny " if is_en else "[n] 拒绝 "),
+
+    options = (
+        [
+            ("allow_once", "1. Allow once", "Run this tool call once"),
+            ("always_allow", "2. Always allow", "Allow this tool for the rest of the session"),
+            ("deny", "3. Deny", "Reject this tool call and inform the model"),
         ]
-    bg = "bg:#3b2606"
-    return [
-        (f"{bg} bold #fbbf24", " ⚠  Approval: " if is_en else " ⚠  等待审批: "),
-        (f"{bg} bold #f8fafc", tname),
-        (f"{bg} #cbd5e1", short_d),
-        (f"{bg} #fbbf24", "  —  "),
-        (f"{bg} bold #4ade80", "[y] Allow once" if is_en else "[y] 允许一次"),
-        (f"{bg} #94a3b8", " · "),
-        (f"{bg} bold #38bdf8", "[a] Always" if is_en else "[a] 始终允许"),
-        (f"{bg} #94a3b8", " · "),
-        (f"{bg} bold #f87171", "[n] Deny " if is_en else "[n] 拒绝 "),
+        if is_en
+        else [
+            ("allow_once", "1. 允许一次", "仅本次执行该工具调用"),
+            ("always_allow", "2. 始终允许", "当前会话内自动放行此类工具"),
+            ("deny", "3. 拒绝执行", "阻止本次调用并告知模型"),
+        ]
+    )
+
+    if is_lt:
+        bg_panel = "bg:#fdf6e3"
+        bg_sel = "bg:#e0e7ff"
+        c_rule = "#d97706"
+        c_hdr = "bold #b45309"
+        c_tool = "bold #111827"
+        c_meta = "#71717a"
+        c_ptr = "bold #2563eb"
+        c_opt_sel = ["bold #047857", "bold #2563eb", "bold #dc2626"]
+        c_opt_dim = "#27272a"
+        c_desc_sel = "#3730a3"
+        c_desc_dim = "#71717a"
+    else:
+        bg_panel = "bg:#141126"
+        bg_sel = "bg:#241f4a"
+        c_rule = "#7c3aed"
+        c_hdr = "bold #fbbf24"
+        c_tool = "bold #f8fafc"
+        c_meta = "#94a3b8"
+        c_ptr = "bold #f472b6"
+        c_opt_sel = ["bold #4ade80", "bold #38bdf8", "bold #f87171"]
+        c_opt_dim = "#cbd5e1"
+        c_desc_sel = "#e2e8f0"
+        c_desc_dim = "#64748b"
+
+    def _make_click_handler(opt_idx: int, action_key: str):
+        def _handler(mouse_event: MouseEvent):
+            if mouse_event.event_type == MouseEventType.MOUSE_UP:
+                sess.pending_approval["selected_idx"] = opt_idx
+                resolve_approval_async(sess, action_key)
+                return None
+            return NotImplemented
+        return _handler
+
+    def _pad_to_cols(frags: StyleAndTextTuples, fill_style: str, handler=None) -> StyleAndTextTuples:
+        used = sum(max(0, get_cwidth(ch)) for _, txt, *_ in frags for ch in txt)
+        rem = max(0, cols - used)
+        if rem > 0:
+            frags.append((fill_style, " " * rem, handler) if handler else (fill_style, " " * rem))
+        return frags
+
+    out: StyleAndTextTuples = [(f"{bg_panel} {c_rule}", "─" * cols), ("", "\n")]
+
+    hdr_hint = "↑/↓ select · Enter confirm · 1-3" if is_en else "↑/↓ 选择 · Enter 确认 · 1-3 快捷"
+    short_d = f" · {detail[:34]}" if detail else ""
+    hdr_left: StyleAndTextTuples = [
+        (f"{bg_panel} {c_hdr}", "  ⚠  Tool approval · " if is_en else "  ⚠  等待权限确认 · "),
+        (f"{bg_panel} {c_tool}", tname),
+        (f"{bg_panel} {c_meta}", f" ({app_name}{short_d})"),
     ]
+    left_w = sum(max(0, get_cwidth(ch)) for _, txt in hdr_left for ch in txt)
+    hint_w = sum(max(0, get_cwidth(ch)) for ch in hdr_hint) + 2
+    gap = cols - left_w - hint_w
+    if gap >= 2:
+        hdr_left.append((bg_panel, " " * gap))
+        hdr_left.append((f"{bg_panel} {c_meta}", hdr_hint + "  "))
+    else:
+        _pad_to_cols(hdr_left, bg_panel)
+    out.extend(hdr_left)
+    out.append(("", "\n"))
+
+    for idx, (act_key, label, desc) in enumerate(options):
+        is_sel = idx == sel_idx
+        row_bg = bg_sel if is_sel else bg_panel
+        h = _make_click_handler(idx, act_key)
+        ptr = "  ❯ " if is_sel else "    "
+        lbl_style = f"{row_bg} {c_opt_sel[idx]}" if is_sel else f"{row_bg} {c_opt_dim}"
+        desc_style = f"{row_bg} {c_desc_sel}" if is_sel else f"{row_bg} {c_desc_dim}"
+        pad_lbl = max(2, 16 - sum(max(0, get_cwidth(ch)) for ch in label))
+        row: StyleAndTextTuples = [
+            (f"{row_bg} {c_ptr}" if is_sel else row_bg, ptr, h),
+            (lbl_style, label, h),
+            (row_bg, " " * pad_lbl, h),
+            (desc_style, desc, h),
+        ]
+        _pad_to_cols(row, row_bg, h)
+        out.extend(row)
+        if idx < len(options) - 1:
+            out.append(("", "\n"))
+    return out
 
 
 def build_workspace_bar(sess: Any) -> StyleAndTextTuples:

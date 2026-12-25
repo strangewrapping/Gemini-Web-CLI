@@ -49,7 +49,9 @@ class TuiSession:
         self.switch_to_classic = False
         self.should_shutdown_on_exit = False
         self.toast_state: Dict[str, Any] = {"text": "", "until": 0.0}
-        self.pending_approval: Dict[str, Any] = {"active": False, "toolName": "", "appName": "", "detail": ""}
+        self.pending_approval: Dict[str, Any] = {
+            "active": False, "toolName": "", "appName": "", "detail": "", "selected_idx": 0,
+        }
 
         self.busy_lock = threading.Lock()
         self.busy_state: Dict[str, Any] = {

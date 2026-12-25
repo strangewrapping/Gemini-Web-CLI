@@ -51,27 +51,30 @@ def emit_tool_event(sess: Any, b_ev: Dict[str, Any], started_at: float, emitted_
     short_detail = f"  \033[{c_dim}m{detail[:84]}\033[0m" if detail else ""
 
     if status == "pending_approval":
-        sess.pending_approval.update({"active": True, "toolName": tool_name, "appName": app_name, "detail": detail})
+        sess.pending_approval.update({
+            "active": True, "toolName": tool_name, "appName": app_name, "detail": detail, "selected_idx": 0,
+        })
         if is_lt:
             ap_hdr = "\033[1;38;2;180;83;9;48;2;254;243;199m ⚠  Approve \033[0m" if is_en else "\033[1;38;2;180;83;9;48;2;254;243;199m ⚠  等待确认 \033[0m"
-            ap_keys = "  \033[1;38;2;4;120;87m[y]允许一次\033[0m \033[38;2;113;113;122m/\033[0m \033[1;38;2;37;99;235m[a]始终允许\033[0m \033[38;2;113;113;122m/\033[0m \033[1;38;2;220;38;38m[n]拒绝\033[0m"
         else:
             ap_hdr = "\033[1;38;2;251;191;36;48;2;59;38;6m ⚠  Approve \033[0m" if is_en else "\033[1;38;2;251;191;36;48;2;59;38;6m ⚠  等待确认 \033[0m"
-            ap_keys = "  \033[1;38;2;74;222;128m[y]允许一次\033[0m \033[38;2;100;116;139m/\033[0m \033[1;38;2;56;189;248m[a]始终允许\033[0m \033[38;2;100;116;139m/\033[0m \033[1;38;2;248;113;113m[n]拒绝\033[0m"
-        sess.transcript.upsert_block(t_bid, [f"  {ap_hdr}  \033[{c_hi}m{tool_name}\033[0m{short_detail}{ap_keys}"])
+        ap_hint = "  \033[38;2;113;113;122m(↑/↓ 选择 · Enter 确认)\033[0m" if not is_en else "  \033[38;2;113;113;122m(↑/↓ select · Enter)\033[0m"
+        sess.transcript.upsert_block(t_bid, [f"  {ap_hdr}  \033[{c_hi}m{tool_name}\033[0m{short_detail}{ap_hint}"])
         with sess.busy_lock:
             sess.busy_state["phase"] = "等待审批"
-            sess.busy_state["detail"] = f"{tool_name} (按 y允许一次 / a始终允许 / n拒绝)"
+            sess.busy_state["detail"] = f"{tool_name} (↑/↓ 选择 · Enter 确认)"
     elif status == "blocked_readonly":
-        sess.pending_approval.update({"active": True, "toolName": tool_name, "appName": app_name, "detail": detail})
+        sess.pending_approval.update({
+            "active": True, "toolName": tool_name, "appName": app_name, "detail": detail, "selected_idx": 2,
+        })
         c_ro = "1;38;2;37;99;235" if is_lt else "1;38;2;56;189;248"
         sess.transcript.upsert_block(
             t_bid,
-            [f"  \033[{c_ro}m🔒 只读拦截\033[0m  \033[{c_hi}m{tool_name}\033[0m{short_detail}  \033[{c_dim}m([n]拒绝 / [y]临时允许)\033[0m"],
+            [f"  \033[{c_ro}m🔒 只读拦截\033[0m  \033[{c_hi}m{tool_name}\033[0m{short_detail}  \033[{c_dim}m(↑/↓ 选择 · Enter 确认)\033[0m"],
         )
         with sess.busy_lock:
             sess.busy_state["phase"] = "只读拦截"
-            sess.busy_state["detail"] = f"{tool_name} (按 n拒绝 / y临时允许)"
+            sess.busy_state["detail"] = f"{tool_name} (↑/↓ 选择 · Enter 确认)"
     elif status == "done":
         if sess.pending_approval.get("active") and sess.pending_approval.get("toolName") == tool_name:
             sess.pending_approval["active"] = False
