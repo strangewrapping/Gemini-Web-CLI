@@ -135,7 +135,7 @@ def stream_rich(
                 return 1
             buf = ""
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-            for chunk_bytes in resp.iter_bytes(chunk_size=128):
+            for chunk_bytes in resp.iter_bytes():
                 if not chunk_bytes:
                     continue
                 buf += decoder.decode(chunk_bytes, final=False)

@@ -13,6 +13,7 @@ const {
   testConversationLifecycleDom,
   testStopDeniesPendingApprovalThenClicksStop,
   testHiddenWindowStopPreventsPrematureTurnDone,
+  testApprovalWaitPausesDomTimeout,
 } = require('./test_dom_helpers.cjs');
 
 const source = loadBridgeDomSource();
@@ -409,6 +410,7 @@ async function testModeSwitchAndRollbackFailFast() {
   await testModeSwitchAndRollbackFailFast();
   await testStopDeniesPendingApprovalThenClicksStop(source);
   await testHiddenWindowStopPreventsPrematureTurnDone(source);
+  await testApprovalWaitPausesDomTimeout(source);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
