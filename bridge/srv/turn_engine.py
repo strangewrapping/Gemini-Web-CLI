@@ -1,0 +1,317 @@
+"""Low-level web turn execution, reflow tail reconciliation, and post-turn lifecycle hooks."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, AsyncGenerator, Dict, List, Optional
+
+from bridge.gemini_sse import estimate_tokens
+
+from .config_helpers import _extract_conv_id
+from .state import ExtensionConnection
+
+logger = logging.getLogger("gemini_bridge")
+_USAGE_SYNC_INFLIGHT = False
+
+
+def _should_apply_prefix(state: Any, override: Optional[bool]) -> bool:
+    if override is not None:
+        return override
+    mode = str(state.resolve_prefix_settings().get("mode") or "always").lower()
+    if mode == "always":
+        return True
+    return state.session.turn_count == 0 if mode == "first_turn" else False
+
+
+def _reconcile_final_tail(out_text_acc: str, final_text: str) -> str:
+    """Return genuinely unstreamed trailing text without duplicating earlier long reflows."""
+    if not final_text:
+        return ""
+    if not out_text_acc:
+        return final_text
+    if final_text.startswith(out_text_acc) and len(final_text) > len(out_text_acc):
+        return final_text[len(out_text_acc):]
+    if final_text == out_text_acc or len(final_text) <= len(out_text_acc):
+        return ""
+
+    # 1) Match recent tail anchor near the end of final_text (long-output safe)
+    anchor_len = min(48, len(out_text_acc))
+    idx_match = final_text.rfind(out_text_acc[-anchor_len:])
+    if idx_match != -1:
+        tail = final_text[idx_match + anchor_len:]
+        if tail and len(tail) < max(600, len(final_text) // 2):
+            return tail
+
+    # 2) Small inline formatting reflow (e.g. "abc" -> "abd**e**"): emit suffix after longest common prefix
+    lcp = 0
+    lim = min(len(out_text_acc), len(final_text))
+    while lcp < lim and out_text_acc[lcp] == final_text[lcp]:
+        lcp += 1
+    if lcp >= 1 and (len(out_text_acc) - lcp) <= 4 and (len(final_text) - lcp) <= 64:
+        return final_text[lcp:]
+    return ""
+
+
+async def execute_web_turn(
+    state: Any,
+    ext: ExtensionConnection,
+    prompt_text: str,
+    images: List[Dict[str, Any]],
+    *,
+    apply_prefix: bool,
+    new_chat: bool = False,
+    model_alias: str = "gemini-web",
+    count_in_session: bool = True,
+    require_existing_tab: bool = False,
+    guarded_mcp: bool = False,
+    disallow_attachments: bool = False,
+    preferred_mode_override: Optional[str] = None,
+    request_id: str = "",
+    target_tab_id: Optional[int] = None,
+    strict_target_tab: bool = False,
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """Send a prompt to Gemini Web via extension WS and yield typed events."""
+    turn_id = "turn_" + uuid.uuid4().hex[:12]
+    q: asyncio.Queue[Dict[str, Any]] = asyncio.Queue()
+    state.active_turn_queues[turn_id] = q
+
+    mcp = state.resolve_prefix_settings()
+    stream_cfg = state.config.get("stream") or {}
+    media_cfg = state.config.get("media") or {}
+    timeout_s = float(stream_cfg.get("turn_timeout_s") or 600)
+    preferred_mode = str(preferred_mode_override).lower() if preferred_mode_override else str(state.config.get("gemini_mode") or "task").lower()
+    payload: Dict[str, Any] = {
+        "type": "SEND_PROMPT",
+        "turnId": turn_id,
+        "requestId": request_id or None,
+        "text": prompt_text,
+        "images": images,
+        "newChat": new_chat,
+        "requireExistingTab": bool(require_existing_tab),
+        "guardedMcp": bool(guarded_mcp),
+        "disallowAttachments": bool(disallow_attachments),
+        "settleMs": max(800, int(stream_cfg.get("settle_ms") or 1000)),
+        "turnTimeoutS": int(timeout_s),
+        "minCapturePx": int(media_cfg.get("min_capture_px") or 128),
+        "preferredMode": preferred_mode,
+        "permissionMode": str(state.config.get("permission_mode") or "ask").lower(),
+        "prefixConfig": {
+            "apply": apply_prefix,
+            "app_name": mcp.get("app_name", "Local Shell Mcp"),
+            "chip_query": mcp.get("chip_query", "Local"),
+            "trigger_chip": bool(mcp.get("trigger_chip", True)),
+            "fallback_plain_prefix": mcp.get("fallback_plain_prefix", "@Local Shell Mcp "),
+            "extra_prefix": mcp.get("extra_prefix", ""),
+            "extra_prefix_scope": mcp.get("extra_prefix_scope", "first_turn"),
+        },
+    }
+    if isinstance(target_tab_id, int) and target_tab_id > 0:
+        payload["targetTabId"] = target_tab_id
+        if strict_target_tab:
+            payload["strictTargetTab"] = True
+
+    in_tokens = estimate_tokens(prompt_text) + len(images) * 258
+    out_text_acc = ""
+    saved_media_recs: List[Dict[str, Any]] = []
+    srv = sys.modules.get("bridge.server")
+    open_local_fn = getattr(srv, "open_local_path", None) if srv is not None else None
+
+    try:
+        await ext.ws.send_text(json.dumps(payload, ensure_ascii=False))
+        deadline = time.monotonic() + timeout_s + 15.0
+
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                state.session.last_failed_prompt = prompt_text
+                yield {"kind": "error", "code": "timeout", "error": f"Bridge timed out after {int(timeout_s)}s."}
+                return
+            try:
+                ev = await asyncio.wait_for(q.get(), timeout=min(remaining, 15.0))
+            except asyncio.TimeoutError:
+                if ext.client_id not in state.extensions:
+                    state.session.last_failed_prompt = prompt_text
+                    yield {"kind": "error", "code": "ws_disconnected", "error": "Extension WebSocket disconnected mid-turn."}
+                    return
+                continue
+
+            ev_type = ev.get("type")
+            if ev_type == "TOOL_EVENT":
+                yield {"kind": "tool_event", "event": ev}
+            elif ev_type == "TURN_STAGE":
+                if ev.get("stage") == "chip_fallback":
+                    logger.warning("Turn %s chip fallback: %s", turn_id, ev.get("detail"))
+            elif ev_type == "THOUGHT_DELTA":
+                if ev.get("delta"):
+                    yield {"kind": "thought", "text": ev["delta"]}
+            elif ev_type == "STREAM_DELTA":
+                if ev.get("delta"):
+                    out_text_acc += ev["delta"]
+                    yield {"kind": "delta", "text": ev["delta"]}
+            elif ev_type == "OUTPUT_IMAGES":
+                auto_open = bool(media_cfg.get("auto_open_image", False))
+                for img in ev.get("images") or []:
+                    b64 = img.get("dataBase64")
+                    if not b64:
+                        continue
+                    rec = state.media_store.save_base64_image(
+                        b64, mime_type=img.get("mimeType") or "image/png", source="gemini", alt=img.get("alt") or "Generated Image"
+                    )
+                    saved_media_recs.append(rec)
+                    if auto_open and callable(open_local_fn):
+                        open_local_fn(Path(rec["path"]))
+                    await state.broadcast_companion({"type": "MEDIA_ADDED", "item": rec})
+            elif ev_type == "TURN_ERROR":
+                code = ev.get("code") or "turn_error"
+                err_msg = ev.get("error") or "Unknown Gemini Web error"
+                state.session.last_failed_prompt = prompt_text
+                state.session.last_error = f"[{code}] {err_msg}"
+                yield {"kind": "error", "code": code, "error": err_msg, "dispatch_phase": str(ev.get("dispatchPhase") or "")}
+                return
+            elif ev_type == "TURN_DONE":
+                final_text = ev.get("finalText") or out_text_acc
+                tool_cards = int(ev.get("toolCards") or 0)
+                if ev.get("activeModel"):
+                    ext.active_model = str(ev["activeModel"])
+
+                missing_tail = _reconcile_final_tail(out_text_acc, final_text)
+                if missing_tail:
+                    out_text_acc = final_text
+                    yield {"kind": "delta", "text": missing_tail}
+
+                if saved_media_recs:
+                    img_lines = ["\n"] + [f"[Generated Image {i}]({r['file_url']})" for i, r in enumerate(saved_media_recs, 1)]
+                    yield {"kind": "delta", "text": "\n".join(img_lines) + "\n"}
+
+                out_tokens = estimate_tokens(final_text)
+                if count_in_session:
+                    state.session.turn_count += 1
+                    state.session.tool_card_count += tool_cards
+                    state.session.est_input_tokens += in_tokens
+                    state.session.est_output_tokens += out_tokens
+                    state.session.last_error = ""
+                    state.record_usage_event(
+                        profile_id=ext.profile_id or state.active_profile_id(),
+                        model_label=ext.active_model or model_alias,
+                        tool_cards=tool_cards, est_in=in_tokens, est_out=out_tokens,
+                    )
+
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                raw_turn_url = str(ev.get("url") or "").strip()
+                if raw_turn_url:
+                    ext.url = raw_turn_url
+                raw_tab = ev.get("tabId")
+                yield {
+                    "kind": "done",
+                    "final_text": final_text,
+                    "tool_cards": tool_cards,
+                    "in_tokens": in_tokens,
+                    "out_tokens": out_tokens,
+                    "source_chips_count": int(ev.get("sourceChipsCount") or 0),
+                    "conversation_url": raw_turn_url or ext.url or "",
+                    "turn_done_url": raw_turn_url,
+                    "turn_done_tab_id": raw_tab if isinstance(raw_tab, int) and raw_tab > 0 else None,
+                    "saved_images": [
+                        {"path": str(r.get("path") or ""), "filename": str(r.get("filename") or ""), "mime_type": str(r.get("mime_type") or "image/png"), "file_url": str(r.get("file_url") or "")}
+                        for r in saved_media_recs
+                    ],
+                }
+                return
+    finally:
+        state.active_turn_queues.pop(turn_id, None)
+
+
+async def apply_post_turn_lifecycle(
+    state: Any,
+    ext: ExtensionConnection,
+    *,
+    lifecycle_options: Optional[Dict[str, Any]],
+    ephemeral_started_fresh: bool,
+    pre_turn_conv_id: str,
+    post_conv_url: str,
+    target_tab_id: Optional[int] = None,
+    turn_done_tab_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    meta: Dict[str, Any] = {}
+    if not lifecycle_options:
+        return meta
+    if lifecycle_options.get("ephemeral"):
+        post_conv_id = _extract_conv_id(post_conv_url)
+        if not ephemeral_started_fresh:
+            return {"ephemeral_deleted": False, "ephemeral_error": "Skipped delete because turn did not start in a fresh chat."}
+        if isinstance(target_tab_id, int) and target_tab_id > 0:
+            if not isinstance(turn_done_tab_id, int) or turn_done_tab_id <= 0 or turn_done_tab_id != target_tab_id:
+                return {"ephemeral_deleted": False, "ephemeral_error": "Skipped delete because turn tabId did not match pinned NEW_CHAT tab (missing or different)."}
+        if not post_conv_id or (pre_turn_conv_id and post_conv_id == pre_turn_conv_id):
+            return {"ephemeral_deleted": False, "ephemeral_error": "No new saved conversation ID to delete."}
+        try:
+            del_payload: Dict[str, Any] = {"type": "DELETE_CONVERSATION", "conversationId": post_conv_id}
+            if isinstance(target_tab_id, int) and target_tab_id > 0:
+                del_payload.update({"targetTabId": target_tab_id, "strictTargetTab": True})
+            del_resp = await state.send_ext_request(ext, del_payload, timeout_s=15.0)
+            resp_tab = del_resp.get("tabId")
+            tab_mismatch = isinstance(target_tab_id, int) and target_tab_id > 0 and (not isinstance(resp_tab, int) or resp_tab != target_tab_id)
+            deleted_ok = bool(del_resp.get("type") == "CONVERSATION_DELETED" and del_resp.get("ok") and not tab_mismatch)
+            meta["ephemeral_deleted"] = deleted_ok
+            if deleted_ok:
+                state.session.reset()
+                state.session.pending_handoff_brief = ""
+                ext.url = str(del_resp.get("url") or "https://gemini.google.com/app")
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+            else:
+                meta["ephemeral_error"] = str(del_resp.get("error") or "Delete conversation failed.")
+        except Exception as exc:
+            meta.update({"ephemeral_deleted": False, "ephemeral_error": str(exc)})
+        return meta
+
+    title_prefix = str(lifecycle_options.get("title_prefix") or "")
+    if title_prefix:
+        try:
+            ren_payload: Dict[str, Any] = {"type": "RENAME_CONVERSATION", "prefix": title_prefix, "conversationId": _extract_conv_id(post_conv_url or ext.url)}
+            if isinstance(target_tab_id, int) and target_tab_id > 0:
+                ren_payload["targetTabId"] = target_tab_id
+            ren_resp = await state.send_ext_request(ext, ren_payload, timeout_s=12.0)
+            ok = bool(ren_resp.get("type") == "CONVERSATION_RENAMED" and ren_resp.get("ok"))
+            meta.update({"title_prefix": title_prefix, "title_prefix_applied": ok})
+            if ren_resp.get("title"):
+                meta["conversation_title"] = str(ren_resp["title"])
+            if not ok:
+                meta["rename_error"] = str(ren_resp.get("error") or "Rename conversation failed.")
+        except Exception as exc:
+            meta.update({"title_prefix": title_prefix, "title_prefix_applied": False, "rename_error": str(exc)})
+    return meta
+
+
+def schedule_post_turn_usage_sync(state: Any, ext: ExtensionConnection) -> None:
+    usage_cfg = state.config.get("usage") if isinstance(state.config.get("usage"), dict) else {}
+    if not bool(usage_cfg.get("auto_sync_after_turn", usage_cfg.get("auto_sync_enabled", True))):
+        return
+
+    async def _runner() -> None:
+        global _USAGE_SYNC_INFLIGHT
+        if _USAGE_SYNC_INFLIGHT:
+            return
+        _USAGE_SYNC_INFLIGHT = True
+        try:
+            await asyncio.sleep(1.8)
+            if ext.client_id not in state.extensions or state.turn_lock.locked():
+                return
+            resp = await state.send_ext_request(ext, {"type": "FETCH_OFFICIAL_USAGE"}, timeout_s=35.0)
+            if resp and resp.get("type") == "OFFICIAL_USAGE":
+                state.official_usage[ext.profile_id or state.active_profile_id()] = resp
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+        except Exception as exc:
+            logger.debug("Post-turn official usage sync skipped: %s", exc)
+        finally:
+            _USAGE_SYNC_INFLIGHT = False
+
+    try:
+        asyncio.create_task(_runner())
+    except RuntimeError:
+        pass

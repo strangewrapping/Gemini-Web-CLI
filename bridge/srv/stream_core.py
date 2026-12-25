@@ -1,0 +1,233 @@
+"""Interactive web turn streaming orchestrator."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from pathlib import Path
+from typing import Any, AsyncGenerator, Dict, List, Optional
+
+from bridge.gemini_sse import build_gemini_chunk, estimate_tokens, extract_latest_user_turn, parse_slash_directive
+
+from .config_helpers import _extract_conv_id
+from .formatters import context_guard_footer
+from .handoff import _build_preview_from_messages, perform_handoff
+from .slash_handlers import handle_handoff_config_subcmd, handle_prelock_slash
+from .stream_guarded import stream_guarded_turn
+from .turn_engine import _should_apply_prefix, apply_post_turn_lifecycle, schedule_post_turn_usage_sync
+
+logger = logging.getLogger("gemini_bridge")
+
+
+def _get_exec_turn():
+    srv = sys.modules.get("bridge.server")
+    return getattr(srv, "execute_web_turn")
+
+
+async def stream_turn_chunks(
+    state: Any,
+    body: Dict[str, Any],
+    model_alias: str,
+    *,
+    guarded_options: Optional[Dict[str, Any]] = None,
+    lifecycle_options: Optional[Dict[str, Any]] = None,
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """Core turn processor yielding Gemini GenerateContentResponse chunks."""
+    is_guarded = bool(guarded_options and guarded_options.get("guarded", True))
+    allow_local_att = True if not is_guarded else bool(guarded_options.get("allow_local_attachments", False))
+    parsed = extract_latest_user_turn(body, allow_local_attachments=allow_local_att, unwrap_agy_envelope=(not is_guarded))
+
+    if guarded_options is not None:
+        async for ch in stream_guarded_turn(state, parsed, model_alias, guarded_options, lifecycle_options):
+            yield ch
+        return
+
+    if parsed.is_agy_aux_request or "flash-lite" in model_alias.lower():
+        title_snippet = (parsed.text or "Gemini Web Session").strip().splitlines()[0][:40]
+        yield build_gemini_chunk(
+            title_snippet or "Gemini Web Session", finish_reason="STOP",
+            usage_metadata={"promptTokenCount": 8, "candidatesTokenCount": 4, "totalTokenCount": 12}, model_version=model_alias,
+        )
+        return
+
+    if parsed.image_errors:
+        yield build_gemini_chunk("**Media attachment error:**\n" + "\n".join(f"- {e}" for e in parsed.image_errors), finish_reason="STOP", model_version=model_alias)
+        return
+
+    directive = parse_slash_directive(parsed.text)
+    prelock_gen = await handle_prelock_slash(state, directive, parsed.text, model_alias)
+    if prelock_gen is not None:
+        async for ch in prelock_gen:
+            yield ch
+        return
+
+    if state.get_active_extension() is None:
+        yield build_gemini_chunk("**Gemini Web Bridge is not connected to Chrome extension.**", finish_reason="STOP", model_version=model_alias)
+        return
+    if state.turn_lock.locked():
+        yield build_gemini_chunk("**Gemini Web tab is busy generating another response.** Please wait a moment and try again.", finish_reason="STOP", model_version=model_alias)
+        return
+
+    exec_turn = _get_exec_turn()
+    async with state.turn_lock:
+        ext = state.get_active_extension()
+        if ext is None:
+            yield build_gemini_chunk("**Gemini Web Bridge is not connected.** The selected profile is offline.", finish_reason="STOP", model_version=model_alias)
+            return
+
+        ephemeral_req = bool((lifecycle_options or {}).get("ephemeral"))
+        ephemeral_started_fresh = False
+        pre_turn_conv_id = _extract_conv_id(ext.url)
+        pinned_tab_id: Optional[int] = None
+
+        if directive.command == "new":
+            try:
+                opened = await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=45.0)
+                if opened.get("type") != "NEW_CHAT_DONE" or not opened.get("ok"):
+                    yield build_gemini_chunk(f"Failed to open new chat: {str(opened.get('error') or 'unknown')[:200]}", finish_reason="STOP", model_version=model_alias)
+                    return
+            except Exception as exc:
+                yield build_gemini_chunk(f"Failed to open new chat: `{exc}`", finish_reason="STOP", model_version=model_alias)
+                return
+            state.session.reset()
+            state.clear_pending_handoff()
+            ephemeral_started_fresh = True
+            if isinstance(opened.get("tabId"), int) and opened.get("tabId") > 0:
+                pinned_tab_id = int(opened["tabId"])
+            if opened.get("url"):
+                ext.url = str(opened["url"])
+            await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+            if not directive.arg and not parsed.images:
+                yield build_gemini_chunk("Opened a fresh Gemini Web chat and reset session counters to 0.", finish_reason="STOP", model_version=model_alias)
+                return
+            prompt_to_send, apply_prefix = directive.arg, _should_apply_prefix(state, None)
+        elif directive.command == "handoff":
+            cfg_chunk = await handle_handoff_config_subcmd(state, directive.arg.strip(), model_alias)
+            if cfg_chunk is not None:
+                yield cfg_chunk
+                return
+            pol = state.get_context_guard_policy()
+            yield build_gemini_chunk(f"> [滚存交接：保留最近 {pol['retain_recent_pct']}% 原文 + 压缩更早上文，正在交接到新会话...]\n\n", model_version=model_alias)
+            ok, summary_or_err, handoff_path = await perform_handoff(state, ext, exec_turn)
+            if not ok:
+                yield build_gemini_chunk(f"**Handoff failed:** {summary_or_err}", finish_reason="STOP", model_version=model_alias)
+                return
+            meta = state.session.last_handoff_meta or {}
+            file_link = f"file:///{Path(handoff_path).as_posix()}"
+            archive_line = f"\n- 完整旧会话本地归档: [{Path(str(meta['archive_path'])).name}](file:///{Path(str(meta['archive_path'])).as_posix()})" if meta.get("archive_path") else ""
+            del_line = ("\n- 网页端旧会话: " + ("已自动删除" if meta.get("old_chat_deleted") else f"删除跳过 ({meta.get('delete_error') or '无旧会话ID'})")) if pol["delete_old_chat_after_handoff"] else ""
+            if not directive.arg and not parsed.images:
+                msg = (
+                    f"### 会话滚存交接完成\n- 交接简报: [{Path(handoff_path).name}]({file_link}){archive_line}{del_line}\n"
+                    f"- 留存结构: 最近 `{meta.get('retain_recent_pct', pol['retain_recent_pct'])}%` 原文（{meta.get('retained_messages', 0)} 条 / ~{meta.get('retained_est_tokens', 0):,} tok）+ 更早历史压缩摘要\n"
+                    f"- 已切换到全新空白对话；直接输入下一句即自动带入该交接包开始。\n\n---\n{summary_or_err}"
+                )
+                yield build_gemini_chunk(msg, finish_reason="STOP", model_version=model_alias)
+                return
+            yield build_gemini_chunk(f"> [交接包已保存 [{Path(handoff_path).name}]({file_link})，直接在新会话继续执行...]\n\n", model_version=model_alias)
+            brief = state.session.pending_handoff_brief
+            state.clear_pending_handoff()
+            prompt_to_send = f"[Session Handoff Brief]\n{brief}\n\n[User Request]\n{directive.arg}"
+            apply_prefix = _should_apply_prefix(state, None)
+        else:
+            if directive.command == "raw":
+                prompt_to_send, apply_prefix = directive.arg, False
+            elif directive.command == "web":
+                prompt_to_send = f"Use native Google Search to find accurate, up-to-date information and include clickable Markdown citation links for your sources.\n\n{directive.arg}"
+                apply_prefix = False
+            elif directive.command == "mcp":
+                prompt_to_send, apply_prefix = directive.arg, True
+            else:
+                prompt_to_send, apply_prefix = parsed.text, _should_apply_prefix(state, None)
+
+            if ephemeral_req:
+                try:
+                    opened = await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=45.0)
+                    if opened.get("type") != "NEW_CHAT_DONE" or not opened.get("ok"):
+                        yield build_gemini_chunk(f"**Gemini Web Error (`ephemeral_new_chat_failed`):** {str(opened.get('error') or '')[:200]}", finish_reason="STOP", model_version=model_alias)
+                        return
+                except Exception as exc:
+                    yield build_gemini_chunk(f"**Gemini Web Error (`ephemeral_new_chat_failed`):** `{exc}`", finish_reason="STOP", model_version=model_alias)
+                    return
+                state.session.reset()
+                state.session.pending_handoff_brief = ""
+                ephemeral_started_fresh = True
+                if isinstance(opened.get("tabId"), int) and opened.get("tabId") > 0:
+                    pinned_tab_id = int(opened["tabId"])
+                if opened.get("url"):
+                    ext.url = str(opened["url"])
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+
+            cg = state.config.get("context_guard") or {}
+            policy = state.get_context_guard_policy()
+            t_per_card = int(cg.get("est_tokens_per_tool_card") or 2000)
+            hard_tok = int(cg.get("hard_warn_tokens") or 250000)
+            thr_pct = int(policy["auto_handoff_threshold_pct"])
+            ctx_pct_now = (state.session.total_est_tokens(t_per_card) / max(1, hard_tok)) * 100.0
+            if not ephemeral_req and policy["auto_handoff"] and state.session.turn_count >= 1 and ctx_pct_now >= thr_pct:
+                yield build_gemini_chunk(
+                    f"> [自动滚存交接：当前上下文已达 {int(round(ctx_pct_now))}%（阈值 {thr_pct}% / {state.session.turn_count} 轮）— 保留最近 {policy['retain_recent_pct']}% 原文、压缩更早上文并交接到新会话...]\n\n",
+                    model_version=model_alias,
+                )
+                ok, _, h_path = await perform_handoff(state, ext, exec_turn)
+                if ok:
+                    yield build_gemini_chunk(f"> [自动交接完成：已保存 [{Path(h_path).name}](file:///{Path(h_path).as_posix()})，正在新会话直接继续你的请求...]\n\n", model_version=model_alias)
+                else:
+                    yield build_gemini_chunk("> [自动滚存交接失败，已跳过并在当前会话继续。]\n\n", model_version=model_alias)
+
+            context_blocks: List[str] = []
+            need_history = bool(parsed.history_text and (state.session.turn_count == 0 or parsed.history_turns > state.session.turn_count * 2 + 1))
+            if parsed.system_text and (state.session.turn_count == 0 or need_history):
+                context_blocks.append(f"[System Context]\n{parsed.system_text}")
+            if need_history:
+                context_blocks.append(f"[Previous Conversation Context]\n{parsed.history_text}")
+            if context_blocks:
+                prompt_to_send = "\n\n".join(context_blocks) + f"\n\n[Current User Request]\n{prompt_to_send}"
+            if state.session.pending_handoff_brief and not ephemeral_req:
+                brief = state.session.pending_handoff_brief
+                state.clear_pending_handoff()
+                prompt_to_send = f"[Session Handoff Brief]\n{brief}\n\n[User Request]\n{prompt_to_send}"
+
+        usage_meta = {"promptTokenCount": estimate_tokens(prompt_to_send), "candidatesTokenCount": 0, "totalTokenCount": estimate_tokens(prompt_to_send)}
+        async for ev in exec_turn(
+            ext, prompt_to_send, parsed.images, apply_prefix=apply_prefix, new_chat=False,
+            model_alias=model_alias, target_tab_id=pinned_tab_id, strict_target_tab=bool(ephemeral_req and pinned_tab_id),
+        ):
+            if ev["kind"] == "tool_event":
+                yield {"bridgeEvent": ev["event"]}
+            elif ev["kind"] == "thought":
+                yield build_gemini_chunk(ev["text"], thought=True, model_version=model_alias)
+            elif ev["kind"] == "delta":
+                yield build_gemini_chunk(ev["text"], model_version=model_alias)
+            elif ev["kind"] == "error":
+                code = ev.get("code", "error")
+                hint = "\n\n> Your last prompt was cached. Run `/handoff` or `/new` to open a fresh chat." if code == "context_limit" else ""
+                yield build_gemini_chunk(f"\n\n**Gemini Web Error (`{code}`):** {ev.get('error')}{hint}", finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)
+                return
+            elif ev["kind"] == "done":
+                in_t, out_t = int(ev.get("in_tokens") or 0), int(ev.get("out_tokens") or 0)
+                usage_meta = {"promptTokenCount": in_t, "candidatesTokenCount": out_t, "totalTokenCount": in_t + out_t}
+                await apply_post_turn_lifecycle(
+                    state, ext, lifecycle_options=lifecycle_options, ephemeral_started_fresh=ephemeral_started_fresh,
+                    pre_turn_conv_id=pre_turn_conv_id, post_conv_url=str(ev.get("turn_done_url") or ""),
+                    target_tab_id=pinned_tab_id, turn_done_tab_id=ev.get("turn_done_tab_id"),
+                )
+                if not ephemeral_req:
+                    pid_now = ext.profile_id or state.active_profile_id()
+                    conv_url_now = str(ev.get("conversation_url") or ext.url or "")
+                    prev_entry = state.get_last_session(pid_now) or {}
+                    prev_list = list(prev_entry.get("preview") or []) if prev_entry.get("conv_id") == _extract_conv_id(conv_url_now) else []
+                    u_snip = _build_preview_from_messages([{"role": "user", "text": parsed.text}], limit=1)
+                    a_snip = _build_preview_from_messages([{"role": "assistant", "text": str(ev.get("final_text") or "")}], limit=1)
+                    cg_now = state.config.get("context_guard") or {}
+                    t_card_now = int(cg_now.get("est_tokens_per_tool_card") or 2000)
+                    hard_tok_now = max(1, int(cg_now.get("hard_warn_tokens") or 250000))
+                    pct_now = min(100, int(round(state.session.total_est_tokens(t_card_now) / hard_tok_now * 100)))
+                    state.record_last_session(
+                        pid_now, conv_url_now, turns=state.session.turn_count,
+                        ctx_pct=1 if (state.session.turn_count > 0 and pct_now == 0) else pct_now,
+                        preview=(prev_list + u_snip + a_snip)[-4:],
+                    )
+                    schedule_post_turn_usage_sync(state, ext)
+                yield build_gemini_chunk(context_guard_footer(state), finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)
+                return
