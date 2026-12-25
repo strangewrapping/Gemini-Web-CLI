@@ -13,7 +13,13 @@ from .checkpoint import (
     list_checkpoints,
     restore_checkpoint,
 )
-from .context_inject import MentionResult, collect_git_context, expand_prompt_mentions
+from .context_inject import (
+    MentionResult,
+    collect_git_context,
+    expand_prompt_mentions,
+    is_sensitive_path,
+    pack_directory_context,
+)
 from .custom_commands import CustomCommand, discover_custom_commands
 from .goal_runner import (
     DONE_MARKER,
@@ -53,15 +59,18 @@ from .updater import (
 
 def get_v11_slash_commands():
     return [
-        ("/goal", t("cmd.goal")),
-        ("/plan", t("cmd.plan")),
+        ("/cd", t("cmd.cd")),
+        ("/pwd", t("cmd.pwd")),
+        ("/rewind", t("cmd.rewind")),
         ("/review", t("cmd.review")),
-        ("/checkpoint", t("cmd.checkpoint")),
+        ("/plan", t("cmd.plan")),
+        ("/goal", t("cmd.goal")),
         ("/init", t("cmd.init")),
         ("/memory", t("cmd.memory")),
         ("/commands", t("cmd.commands")),
         ("/reload", t("cmd.reload")),
         ("/update", t("cmd.update")),
+        ("/lsm", t("cmd.lsm")),
     ]
 
 
@@ -96,11 +105,13 @@ __all__ = [
     "init_project_memory",
     "is_extension_outdated",
     "is_newer_version",
+    "is_sensitive_path",
     "latest_resumable_goal",
     "list_checkpoints",
     "list_goals",
     "load_goal",
     "load_project_memory",
+    "pack_directory_context",
     "parse_goal_args",
     "parse_semver",
     "read_cached_update_status",

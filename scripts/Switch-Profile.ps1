@@ -5,7 +5,7 @@
     [string]$McpAppName = "",
     [string]$ChipQuery = "",
     [ValidateSet("auto", "edge", "chrome")]
-    [string]$Browser = "auto",
+    [string]$Browser = "chrome",
     [switch]$SkipConfigWrite
 )
 

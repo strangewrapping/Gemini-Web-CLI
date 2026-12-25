@@ -392,3 +392,86 @@ def test_feature_router_plan_and_memory_lifecycle(tmp_path: Path) -> None:
         assert handled2 is True
         assert exec_prompt is not None and "PLAN APPROVED" in exec_prompt
         assert router.plan_state.active is False
+
+
+# ---------------------------------------------------------------------------
+# 7. Read-only long-context @dir:/@repo packer & /cd + /pwd workspace switch
+# ---------------------------------------------------------------------------
+
+
+def test_context_inject_dir_repo_and_sensitive_filter(tmp_path: Path) -> None:
+    repo = _init_temp_git_repo(tmp_path)
+    (repo / "src").mkdir()
+    (repo / "src" / "main.py").write_text("def run():\n    return 'ok'\n", encoding="utf-8")
+    (repo / "node_modules").mkdir()
+    (repo / "node_modules" / "pkg.js").write_text("console.log('ignored')\n", encoding="utf-8")
+    (repo / ".env").write_text("API_KEY=super_secret_value\n", encoding="utf-8")
+    (repo / "secrets.json").write_text('{"bridge_token":"secret"}\n', encoding="utf-8")
+    (repo / "mesh.config.json").write_text('{"token":"nope"}\n', encoding="utf-8")
+    (repo / "config.toml").write_text("token = 'nope'\n", encoding="utf-8")
+    (repo / "private.key").write_text("PRIVATE KEY\n", encoding="utf-8")
+
+    # @repo packs source code while strictly skipping node_modules and all sensitive files
+    res_repo = expand_prompt_mentions("Review @repo architecture", cwd=repo)
+    assert "@repo" in res_repo.injected_dirs
+    assert res_repo.packed_file_count == 2  # app.py + src/main.py
+    assert "def run():" in res_repo.prompt
+    assert "super_secret_value" not in res_repo.prompt
+    assert "bridge_token" not in res_repo.prompt
+    assert "mesh.config.json" not in res_repo.prompt
+    assert "config.toml" not in res_repo.prompt
+    assert "PRIVATE KEY" not in res_repo.prompt
+    assert "node_modules" not in res_repo.prompt
+    assert res_repo.skipped_sensitive_count >= 5
+
+    # @dir:<subdir> packs only that subdir
+    res_dir = expand_prompt_mentions("Audit @dir:src", cwd=repo)
+    assert res_dir.packed_file_count == 1
+    assert "src/main.py" in res_dir.prompt or "main.py" in res_dir.prompt
+
+    # @file: also refuses sensitive credential files
+    res_sens = expand_prompt_mentions("Read @file:.env and @file:secrets.json", cwd=repo)
+    assert res_sens.injected_files == []
+    assert "super_secret_value" not in res_sens.prompt
+    assert res_sens.skipped_sensitive_count == 2
+
+
+def test_feature_router_cd_and_pwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    proj_a = tmp_path / "proj_a"
+    proj_b = tmp_path / "proj b with spaces"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    (proj_b / "AGENTS.md").write_text("Workspace B rules", encoding="utf-8")
+
+    orig_cwd = Path.cwd()
+    console = Console(record=True)
+    router = FeatureRouter(project_root=tmp_path, cwd=proj_a, reserved_commands=("/help",))
+
+    try:
+        with httpx.Client(trust_env=False) as client:
+            handled_pwd, exp_pwd = router.handle_command(
+                "/pwd",
+                console=console,
+                client=client,
+                base_url="http://127.0.0.1:18765",
+                send_turn=lambda _: (0, ""),
+                fetch_state=lambda: {},
+            )
+            assert handled_pwd is True and exp_pwd is None
+
+            handled_cd, exp_cd = router.handle_command(
+                f'/cd "{proj_b}"',
+                console=console,
+                client=client,
+                base_url="http://127.0.0.1:18765",
+                send_turn=lambda _: (0, ""),
+                fetch_state=lambda: {},
+            )
+            assert handled_cd is True and exp_cd is None
+            assert router.cwd == proj_b.resolve()
+
+            # New workspace's AGENTS.md should now auto-inject on the next turn
+            prompt = router.preprocess_prompt("Analyze project", console)
+            assert "Workspace B rules" in prompt
+    finally:
+        monkeypatch.chdir(orig_cwd)

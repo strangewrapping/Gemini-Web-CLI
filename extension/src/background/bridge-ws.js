@@ -115,9 +115,9 @@
       const tabs = await chrome.tabs.query({
         url: ['https://gemini.google.com/*', 'https://*.gemini.google.com/*']
       });
-      // Usage/settings pages can be open too, but only /app tabs have a composer.
+      // Usage/settings pages can be open too, but only /app (or /u/N/app) tabs have a composer.
       const appTabs = (tabs || []).filter(function (t) {
-        return /^https:\/\/([^/]+\.)?gemini\.google\.com\/app(?:[/?#]|$)/i.test(t.url || '');
+        return /^https:\/\/([^/]+\.)?gemini\.google\.com\/(?:u\/\d+\/)?app(?:[/?#]|$)/i.test(t.url || '');
       });
       if (appTabs.length) {
         // Prefer active tab in current window, then any active tab, then /app tab, then most recently accessed
@@ -258,6 +258,7 @@
       availableThinkingLevels: lastTabInfo.availableThinkingLevels || [],
       chatMode: lastTabInfo.chatMode || '',
       userTurns: (tabStatus && typeof tabStatus.userTurns === 'number') ? tabStatus.userTurns : 0,
+      contextStats: (tabStatus && tabStatus.contextStats) || null,
       aaStats: aaStats,
       editorReady: !!(tabStatus && tabStatus.editorReady),
       pageHealthy: tabStatus ? (tabStatus.pageHealthy !== false) : true,
@@ -357,68 +358,207 @@
               };
             }
 
-            const curSec = extractSection(/(?:Current\s+usage|当前用量|当前使用量)/i, /(?:Weekly\s+limit|每周限额|每周用量)/i);
-            const wkSec = extractSection(/(?:Weekly\s+limit|每周限额|每周用量)/i, /(?:Get\s+\d+x|Upgrade|升级|AI\s+Ultra)/i);
+            const curSec = extractSection(/(?:Current\s+usage|当前用量|当前使用量|当前使用情况|当前限额|当前窗口|5\s*小时用量|5\s*小时限额|每\s*5\s*小时)/i, /(?:Weekly\s+limit|每周限额|每周用量|每周上限|每周使用量|周限额|本周)/i);
+            const wkSec = extractSection(/(?:Weekly\s+limit|每周限额|每周用量|每周上限|每周使用量|周限额|本周)/i, /(?:Get\s+\d+x|Upgrade|升级|AI\s+Ultra|管理订阅)/i);
             result.currentPct = curSec.pct;
             result.currentReset = curSec.reset;
             result.weeklyPct = wkSec.pct;
             result.weeklyReset = wkSec.reset;
 
             if (result.currentPct !== null || result.weeklyPct !== null) {
-              const idx = cleaned.search(/Usage\s+limits|Current\s+usage|用量限制|使用限制/i);
+              const idx = cleaned.search(/Usage\s+limits|Current\s+usage|用量限额|用量限制|使用限额|使用限制|当前用量|每周限额/i);
               result.rawSnippet = idx >= 0 ? cleaned.slice(idx, idx + 320) : cleaned.slice(0, 320);
               return result;
             }
             return null;
           }
 
-          function clickByText(patterns) {
-            const nodes = document.querySelectorAll('button, a, [role="menuitem"], [role="button"], [role="listitem"], span, div');
-            for (const el of nodes) {
-              const txt = norm(el.textContent);
-              const aria = norm(el.getAttribute && el.getAttribute('aria-label'));
-              const hay = txt + ' ' + aria;
-              for (const re of patterns) {
-                if (re.test(txt) || re.test(aria)) {
-                  const target = el.closest('button, a, [role="menuitem"], [role="button"], [role="listitem"]') || el;
-                  const rect = target.getBoundingClientRect();
-                  if (rect.width > 0 && rect.height > 0 && hay.length < 120) {
-                    target.click();
-                    return true;
+          function isNodeShown(el) {
+            if (!el || !el.isConnected) return false;
+            try {
+              const st = window.getComputedStyle(el);
+              if (!st || st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+            } catch (e) {}
+            return true;
+          }
+
+          function parseUsageFromDialogOrBars() {
+            const scopes = Array.from(document.querySelectorAll('[role="dialog"], mat-dialog-container, .cdk-overlay-pane'));
+            for (const sc of scopes) {
+              if (!isNodeShown(sc)) continue;
+              const txt = norm(sc.innerText || sc.textContent || '');
+              if (!txt) continue;
+              const parsed = parseUsageText(txt);
+              if (parsed) return parsed;
+              if (/(?:Usage\s+limits|用量限额|用量限制|使用限额|每周|小时|重置)/i.test(txt)) {
+                const pctMatches = Array.from(txt.matchAll(/(\d{1,3})\s*%/g)).map(function (m) { return Number(m[1]); });
+                const barVals = Array.from(sc.querySelectorAll('[role="progressbar"], mat-progress-bar'))
+                  .map(function (b) {
+                    const v = b.getAttribute('aria-valuenow');
+                    return (v !== null && v !== '' && !isNaN(Number(v))) ? Math.round(Number(v)) : null;
+                  })
+                  .filter(function (v) { return v !== null; });
+                const vals = pctMatches.length ? pctMatches : barVals;
+                if (vals.length) {
+                  const resetMatches = Array.from(txt.matchAll(/((?:Resets?|重置|恢复)[^%\n。]{1,40})/gi)).map(function (m) { return norm(m[1]); });
+                  return {
+                    currentPct: vals[0],
+                    currentReset: resetMatches[0] || '',
+                    weeklyPct: vals.length >= 2 ? vals[1] : null,
+                    weeklyReset: resetMatches[1] || '',
+                    rawSnippet: txt.slice(0, 320)
+                  };
+                }
+              }
+            }
+            return null;
+          }
+
+          function realClick(el) {
+            if (!el) return;
+            try {
+              const r = el.getBoundingClientRect();
+              const opts = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+              el.dispatchEvent(new PointerEvent('pointerdown', opts));
+              el.dispatchEvent(new MouseEvent('mousedown', opts));
+              el.dispatchEvent(new PointerEvent('pointerup', opts));
+              el.dispatchEvent(new MouseEvent('mouseup', opts));
+              el.click();
+            } catch (e) {
+              try { el.click(); } catch (e2) {}
+            }
+          }
+
+          function clickItemClean(el) {
+            if (!el) return;
+            try {
+              el.focus && el.focus();
+              el.click();
+            } catch (e) {
+              realClick(el);
+            }
+          }
+
+          function clickByText(patterns, rootScope, useCleanClick) {
+            const scope = rootScope || document;
+            const nodes = scope.querySelectorAll('button, a, [role="menuitem"], [role="button"], [role="listitem"]');
+            for (const re of patterns) {
+              for (const el of nodes) {
+                if (!isNodeShown(el)) continue;
+                const clone = el.cloneNode(true);
+                if (clone.querySelectorAll) clone.querySelectorAll('mat-icon, svg').forEach(function (n) { n.remove(); });
+                const txt = norm(clone.textContent);
+                const aria = norm(el.getAttribute && el.getAttribute('aria-label'));
+                if ((txt && re.test(txt)) || (aria && re.test(aria))) {
+                  if ((txt.length + aria.length) < 120) {
+                    if (useCleanClick) clickItemClean(el);
+                    else realClick(el);
+                    return txt || aria;
                   }
                 }
               }
             }
-            return false;
+            return '';
           }
 
-          // Step 1: Ensure left sidebar is expanded if collapsed
-          const settingsHitDirect = clickByText([/Settings\s*&?\s*help/i, /^Settings$/i, /设置与帮助/, /^设置$/]);
-          if (!settingsHitDirect) {
-            clickByText([/Main\s+menu/i, /Expand\s+menu/i, /主菜单/, /展开菜单/]);
-            await sleep(700);
-            clickByText([/Settings\s*&?\s*help/i, /^Settings$/i, /设置与帮助/, /^设置$/]);
+          function clickSettingsButton() {
+            const directSels = [
+              '[data-test-id*="settings" i]',
+              'button[aria-label*="Settings" i]',
+              'button[aria-label*="设置"]',
+              'a[aria-label*="Settings" i]',
+              'a[aria-label*="设置"]'
+            ];
+            for (const sel of directSels) {
+              for (const el of document.querySelectorAll(sel)) {
+                if (isNodeShown(el)) {
+                  clickItemClean(el);
+                  return true;
+                }
+              }
+            }
+            for (const icon of document.querySelectorAll('mat-icon, .mat-icon')) {
+              const fn = String(icon.getAttribute('fonticon') || icon.getAttribute('data-mat-icon-name') || norm(icon.textContent)).toLowerCase();
+              if (fn === 'settings' || fn === 'settings_outlined') {
+                const btn = icon.closest('button, a, [role="button"]') || icon;
+                if (isNodeShown(btn)) {
+                  clickItemClean(btn);
+                  return true;
+                }
+              }
+            }
+            return !!clickByText([/Settings\s*&?\s*help/i, /^Settings$/i, /设置与帮助/, /设置和帮助/, /^设置$/], document, true);
           }
-          await sleep(900);
 
-          // Step 2: Click "Usage limits"
-          clickByText([/Usage\s+limits/i, /用量限制/, /使用限额/, /使用限制/]);
+          // Step 1: Wait for Gemini app shell to hydrate, ensure sidebar expanded, then open Settings
+          let openedSettings = false;
+          for (let w = 0; w < 8 && !openedSettings; w++) {
+            openedSettings = clickSettingsButton();
+            if (!openedSettings && w === 2) {
+              clickByText([/Main\s+menu/i, /Expand\s+menu/i, /主菜单/, /展开菜单/], document, true);
+            }
+            if (!openedSettings) await sleep(600);
+          }
+          await sleep(1000);
+
+          // Collect visible settings menu labels for diagnostics
+          const seenMenuLabels = [];
+          const overlayRoot = document.querySelector('.cdk-overlay-container') || document;
+          for (const mi of overlayRoot.querySelectorAll('[role="menuitem"], button, a')) {
+            if (!isNodeShown(mi)) continue;
+            const clone = mi.cloneNode(true);
+            if (clone.querySelectorAll) clone.querySelectorAll('mat-icon, svg').forEach(function (n) { n.remove(); });
+            const lbl = norm(clone.textContent || mi.getAttribute('aria-label') || '');
+            if (lbl && lbl.length <= 40 && seenMenuLabels.indexOf(lbl) === -1) seenMenuLabels.push(lbl);
+          }
+
+          // Step 2: Check if usage is already rendered, otherwise click "用量限额" / "Usage limits" (with 1 clean retry if dialog didn't mount)
+          const immediate = parseUsageFromDialogOrBars() || parseUsageText(document.body ? document.body.innerText : '');
+          if (immediate) return immediate;
+
+          const usagePatterns = [
+            /^(?:Usage\s+limits|用量限额|用量限制|使用限额|使用限制)$/i,
+            /Usage\s+limits|用量限额|用量限制|使用限额|使用限制/i,
+            /用量上限|使用量|用量|额度/
+          ];
+          let clickedUsage = clickByText(usagePatterns, overlayRoot, true) || clickByText(usagePatterns, document, true);
           await sleep(1600);
 
-          // Poll up to 4 seconds for usage numbers to render
-          for (let attempt = 0; attempt < 8; attempt++) {
-            const parsed = parseUsageText(document.body ? document.body.innerText : '');
+          // Poll up to 6 seconds; if after 2s still no dialog appeared, re-open Settings & click once more via realClick
+          for (let attempt = 0; attempt < 12; attempt++) {
+            const parsed = parseUsageFromDialogOrBars() || parseUsageText(document.body ? document.body.innerText : '');
             if (parsed) return parsed;
+            if (attempt === 3 && !document.querySelector('[role="dialog"], mat-dialog-container')) {
+              clickSettingsButton();
+              await sleep(700);
+              const retryClick = clickByText(usagePatterns, document.querySelector('.cdk-overlay-container') || document, false);
+              if (retryClick) clickedUsage = retryClick;
+            }
             await sleep(500);
           }
 
+          let afterSnippet = '';
+          const dlgs = document.querySelectorAll('[role="dialog"], mat-dialog-container, .cdk-overlay-pane');
+          for (const d of dlgs) {
+            if (!isNodeShown(d)) continue;
+            const t = norm(d.innerText || d.textContent || '');
+            if (t && t.length > afterSnippet.length) afterSnippet = t;
+          }
+          if (!afterSnippet && location.href.indexOf('/app') === -1) {
+            afterSnippet = location.href + ' | ' + norm((document.body && document.body.innerText) || '');
+          }
+          const diag = clickedUsage
+            ? (' [已点击:' + clickedUsage + ' | 页面内容: ' + (afterSnippet.slice(0, 180) || '(未弹出对话框)') + ']')
+            : (seenMenuLabels.length
+              ? (' [设置菜单项: ' + seenMenuLabels.slice(0, 12).join(' / ') + ']')
+              : (openedSettings ? ' [已点设置但未检测到菜单项]' : ' [未找到设置按钮]'));
           return {
             currentPct: null,
             currentReset: '',
             weeklyPct: null,
             weeklyReset: '',
             rawSnippet: '',
-            note: 'Usage limits section not found in Settings menu (account may not expose Usage limits or not signed in).'
+            note: '未解析到官方用量数值' + diag
           };
         }
       });
@@ -473,6 +613,52 @@
       return;
     }
 
+    if (type === 'SET_PERMISSION_MODE') {
+      const mode = String(msg.mode || 'ask').toLowerCase();
+      try {
+        if (root.AAConfig && typeof root.AAConfig.load === 'function' && typeof root.AAConfig.save === 'function') {
+          const aaCfg = await root.AAConfig.load();
+          aaCfg.enabled = (mode === 'auto');
+          await root.AAConfig.save(aaCfg);
+        }
+      } catch (e) { warn('Failed updating AAConfig for permission mode:', e); }
+      const t = await findGeminiTab(false);
+      if (t && t.id) {
+        try {
+          await ensureContentScriptAndSend(t, { type: 'BRIDGE_SET_PERMISSION_MODE', payload: { mode: mode } });
+        } catch (e) { /* ignore */ }
+      }
+      wsSend({
+        type: 'PERMISSION_MODE_RESULT',
+        requestId: msg.requestId || null,
+        ok: true,
+        mode: mode
+      });
+      return;
+    }
+
+    if (type === 'RESOLVE_APPROVAL') {
+      const action = String(msg.action || '').toLowerCase();
+      const t = await findGeminiTab(false);
+      let resp = { ok: false, error: 'No active Gemini tab.' };
+      if (t && t.id) {
+        try {
+          resp = await ensureContentScriptAndSend(t, { type: 'BRIDGE_RESOLVE_APPROVAL', payload: { action: action } });
+        } catch (e) {
+          resp = { ok: false, error: String(e && e.message || e) };
+        }
+      }
+      wsSend({
+        type: 'APPROVAL_RESULT',
+        requestId: msg.requestId || null,
+        ok: !!(resp && resp.ok),
+        action: action,
+        clickedLabel: (resp && resp.clickedLabel) || '',
+        error: (resp && resp.error) || ''
+      });
+      return;
+    }
+
     if (type === 'RELOAD_EXTENSION') {
       wsSend({ type: 'RELOAD_ACK', requestId: msg.requestId || null, ok: true });
       if (chrome.runtime && typeof chrome.runtime.reload === 'function') {
@@ -481,7 +667,7 @@
       return;
     }
 
-    const allowCreate = !msg.requireExistingTab && (type === 'NEW_CHAT' || type === 'SEND_PROMPT');
+    const allowCreate = !msg.requireExistingTab && (type === 'NEW_CHAT' || type === 'SEND_PROMPT' || type === 'LIST_MODELS');
     let tab = null;
     if (Number.isInteger(msg.targetTabId) && msg.targetTabId > 0) {
       try {
@@ -606,6 +792,7 @@
         wsSend({
           type: 'MODELS_LIST',
           requestId: msg.requestId || null,
+          url: tab.url || '',
           activeModel: (resp && resp.activeModel) || lastTabInfo.activeModel || '',
           models: (resp && resp.models) || [],
           error: (resp && resp.error) || ''
@@ -707,12 +894,18 @@
         if (/^\d+$/.test(target)) {
           const idx = parseInt(target, 10) - 1;
           if (idx >= 0 && idx < list.length) chosen = list[idx];
-        } else if (/^https?:\/\/gemini\.google\.com\/app\//i.test(target)) {
-          chosen = { id: target.split('/app/')[1], title: target, url: target };
+        } else if (/^https?:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app\/[a-zA-Z0-9_-]{6,}/i.test(target)) {
+          const m = target.match(/\/app\/([a-zA-Z0-9_-]{6,})/);
+          const cid = m ? m[1] : target;
+          const matchInList = list.find(function (c) { return c.id === cid; });
+          chosen = matchInList || { id: cid, title: cid, url: target };
         } else if (target) {
           const tl = target.toLowerCase();
           chosen = list.find(function (c) { return c.id.toLowerCase() === tl; })
             || list.find(function (c) { return c.title.toLowerCase().indexOf(tl) !== -1; });
+          if (!chosen && /^[a-zA-Z0-9_-]{8,}$/.test(target) && !/^(settings|usage|download)$/i.test(target)) {
+            chosen = { id: target, title: target, url: 'https://gemini.google.com/app/' + target };
+          }
         }
         if (!chosen) {
           wsSend({
@@ -724,28 +917,65 @@
         } else if (chosen.url) {
           await chrome.tabs.update(tab.id, { url: chosen.url });
           await waitForTabComplete(tab.id, 15000);
-          await new Promise(function (r) { setTimeout(r, 1200); });
+          let ctxStats = null;
+          for (let attempt = 0; attempt < 8; attempt++) {
+            await new Promise(function (r) { setTimeout(r, 450); });
+            try {
+              const st = await ensureContentScriptAndSend(tab, { type: 'BRIDGE_DOM_STATUS' });
+              if (st && st.contextStats) {
+                ctxStats = st.contextStats;
+                if (ctxStats.turns > 0) break;
+              }
+            } catch (e) { /* page still hydrating */ }
+          }
           await sendHello();
           wsSend({
             type: 'CONVERSATION_OPENED',
             requestId: msg.requestId || null,
             ok: true,
-            item: chosen
+            item: chosen,
+            contextStats: ctxStats
           });
         } else {
           const clickRes = await ensureContentScriptAndSend(tab, {
             type: 'BRIDGE_OPEN_CONVERSATION_CLICK',
             payload: { title: chosen.title }
           });
+          let ctxStats = null;
+          for (let attempt = 0; attempt < 6; attempt++) {
+            await new Promise(function (r) { setTimeout(r, 400); });
+            try {
+              const st = await ensureContentScriptAndSend(tab, { type: 'BRIDGE_DOM_STATUS' });
+              if (st && st.contextStats) {
+                ctxStats = st.contextStats;
+                if (ctxStats.turns > 0) break;
+              }
+            } catch (e) { /* ignore */ }
+          }
           await sendHello();
           wsSend({
             type: 'CONVERSATION_OPENED',
             requestId: msg.requestId || null,
             ok: !!(clickRes && clickRes.ok),
             item: Object.assign({}, chosen, { url: (clickRes && clickRes.url) || '' }),
+            contextStats: ctxStats,
             error: (clickRes && clickRes.error) || ''
           });
         }
+      } else if (type === 'EXTRACT_CONVERSATION') {
+        const resp = await ensureContentScriptAndSend(tab, { type: 'BRIDGE_EXTRACT_CONVERSATION' });
+        wsSend({
+          type: 'CONVERSATION_EXTRACTED',
+          requestId: msg.requestId || null,
+          ok: !!(resp && resp.ok),
+          url: (resp && resp.url) || tab.url || '',
+          conversationId: (resp && resp.conversationId) || '',
+          title: (resp && resp.title) || '',
+          messages: (resp && resp.messages) || [],
+          totalChars: (resp && resp.totalChars) || 0,
+          contextStats: (resp && resp.contextStats) || null,
+          error: (resp && resp.error) || ''
+        });
       } else if (type === 'RENAME_CONVERSATION') {
         const resp = await ensureContentScriptAndSend(tab, {
           type: 'BRIDGE_RENAME_CONVERSATION',

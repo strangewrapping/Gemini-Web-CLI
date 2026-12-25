@@ -3,6 +3,19 @@ venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+.pytest_tmp/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Editor / IDE & temp files
+.vscode/
+.idea/
+*.log
+*.tmp
+*.bak
+.env
+.env.*
 
 # Local personal config, secrets & generated runtime bootstrap
 config.json

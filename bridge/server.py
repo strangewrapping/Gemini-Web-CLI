@@ -59,6 +59,8 @@ HANDOFFS_DIR = PROJECT_ROOT / "handoffs"
 LOGS_DIR = PROJECT_ROOT / "logs"
 PROFILES_DIR = PROJECT_ROOT / "profiles"
 USAGE_LEDGER_PATH = LOGS_DIR / "usage.jsonl"
+LAST_SESSION_PATH = LOGS_DIR / "last_session.json"
+PENDING_HANDOFF_PATH = LOGS_DIR / "pending_handoff.json"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -124,11 +126,17 @@ def load_config() -> Dict[str, Any]:
             "hard_warn_turns": 60,
             "hard_warn_tokens": 250000,
             "est_tokens_per_tool_card": 2000,
-            "auto_handoff": False,
+            "auto_handoff": True,
+            "auto_handoff_threshold_pct": 60,
+            "retain_recent_pct": 15,
+            "archive_old_chat": True,
+            "delete_old_chat_after_handoff": False,
+            "auto_resume_last_chat": True,
             "handoff_prompt": (
-                "Summarize our current session into a compact handoff brief (<1200 words) for a fresh chat: "
-                "1) Goal & constraints, 2) Completed actions & verified facts (exact paths/hosts/ports), "
-                "3) Pending items & open errors, 4) Immediate next step. Do not call any tools."
+                "请将本会话中“较早的历史上下文”压缩为一份高保真交接摘要（控制在 1000 词以内，使用中文）："
+                "1) 核心目标与硬性约束；2) 已完成的改动与已验证事实（保留精确文件路径、函数/类名、命令、端口与配置键）；"
+                "3) 关键设计决策与踩过的坑；4) 当前未解决问题与待办事项。"
+                "注意：最近几轮原文将由系统自动原样附带，无需逐字复述最近一两轮细节；严禁调用任何工具。"
             ),
         },
     }
@@ -169,6 +177,7 @@ class SessionMetrics:
     est_output_tokens: int = 0
     pending_handoff_brief: str = ""
     last_handoff_path: str = ""
+    last_handoff_meta: Dict[str, Any] = field(default_factory=dict)
     last_failed_prompt: str = ""
     last_error: str = ""
 
@@ -200,9 +209,138 @@ class BridgeState:
         self.official_usage: Dict[str, Dict[str, Any]] = {}  # profile_id -> usage dict
         self.quota_notices: Dict[str, Dict[str, Any]] = {}  # profile_id -> notice dict
         self.started_at: float = time.time()
+        self.browser_hidden: bool = True
+        self.last_resumed_session: Optional[Dict[str, Any]] = None
+        self._auto_resume_attempted: bool = False
         self.shutdown_requested: bool = False
         self.uvicorn_server: Any = None
         self.shutdown_callback: Any = None
+        self._load_pending_handoff()
+
+    def get_context_guard_policy(self) -> Dict[str, Any]:
+        cg = self.config.get("context_guard") if isinstance(self.config.get("context_guard"), dict) else {}
+        try:
+            thr = int(cg.get("auto_handoff_threshold_pct", 60))
+        except Exception:
+            thr = 60
+        thr = max(30, min(95, thr))
+        try:
+            retain = int(cg.get("retain_recent_pct", 15))
+        except Exception:
+            retain = 15
+        retain = max(0, min(40, retain))
+        return {
+            "auto_handoff": bool(cg.get("auto_handoff", True)),
+            "auto_handoff_threshold_pct": thr,
+            "retain_recent_pct": retain,
+            "archive_old_chat": bool(cg.get("archive_old_chat", True)),
+            "delete_old_chat_after_handoff": bool(cg.get("delete_old_chat_after_handoff", False)),
+            "auto_resume_last_chat": bool(cg.get("auto_resume_last_chat", True)),
+        }
+
+    def _load_pending_handoff(self) -> None:
+        if not PENDING_HANDOFF_PATH.exists():
+            return
+        try:
+            raw = json.loads(PENDING_HANDOFF_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("profile_id") == self.active_profile_id():
+                brief = str(raw.get("brief") or "").strip()
+                if brief:
+                    self.session.pending_handoff_brief = brief
+                    self.session.last_handoff_path = str(raw.get("handoff_path") or "")
+                    if isinstance(raw.get("meta"), dict):
+                        self.session.last_handoff_meta = dict(raw["meta"])
+        except Exception:
+            pass
+
+    def save_pending_handoff(self) -> None:
+        try:
+            if self.session.pending_handoff_brief:
+                PENDING_HANDOFF_PATH.write_text(
+                    json.dumps(
+                        {
+                            "profile_id": self.active_profile_id(),
+                            "brief": self.session.pending_handoff_brief,
+                            "handoff_path": self.session.last_handoff_path,
+                            "meta": self.session.last_handoff_meta,
+                            "updated_at": datetime.now().isoformat(timespec="seconds"),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+            elif PENDING_HANDOFF_PATH.exists():
+                PENDING_HANDOFF_PATH.unlink(missing_ok=True)
+        except Exception as exc:
+            logger.debug("Failed to persist pending handoff: %s", exc)
+
+    def clear_pending_handoff(self) -> None:
+        self.session.pending_handoff_brief = ""
+        try:
+            if PENDING_HANDOFF_PATH.exists():
+                PENDING_HANDOFF_PATH.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    def record_last_session(
+        self,
+        profile_id: str,
+        url: str,
+        title: str = "",
+        *,
+        turns: Optional[int] = None,
+        ctx_pct: Optional[int] = None,
+        preview: Optional[List[Dict[str, str]]] = None,
+    ) -> None:
+        cid = _extract_conv_id(url)
+        if not cid:
+            return
+        pid = (profile_id or self.active_profile_id() or "default").strip()
+        try:
+            data: Dict[str, Any] = {}
+            if LAST_SESSION_PATH.exists():
+                loaded = json.loads(LAST_SESSION_PATH.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            prev = data.get(pid) if isinstance(data.get(pid), dict) else {}
+            same_conv = prev.get("conv_id") == cid
+            clean_title = _sanitize_title_text(title, max_len=96) if title else (str(prev.get("title") or "") if same_conv else "")
+            final_turns = int(turns) if turns is not None else (int(prev.get("turns") or 0) if same_conv else 0)
+            final_pct = int(ctx_pct) if ctx_pct is not None else (int(prev.get("ctx_pct") or 0) if same_conv else 0)
+            if preview is not None:
+                final_preview = list(preview)[-4:]
+            elif same_conv and isinstance(prev.get("preview"), list):
+                final_preview = list(prev["preview"])[-4:]
+            else:
+                final_preview = []
+            data[pid] = {
+                "conv_id": cid,
+                "url": str(url).strip(),
+                "title": clean_title,
+                "turns": final_turns,
+                "ctx_pct": final_pct,
+                "preview": final_preview,
+                "updated_at": datetime.now().isoformat(timespec="seconds"),
+            }
+            LAST_SESSION_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except Exception as exc:
+            logger.debug("Failed to record last session: %s", exc)
+
+    def get_last_session(self, profile_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        pid = (profile_id or self.active_profile_id() or "default").strip()
+        if not LAST_SESSION_PATH.exists():
+            return None
+        try:
+            loaded = json.loads(LAST_SESSION_PATH.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get(pid), dict):
+                entry = loaded[pid]
+                if entry.get("conv_id") or entry.get("url"):
+                    return dict(entry)
+        except Exception:
+            pass
+        return None
 
     def active_profile_id(self) -> str:
         return str((self.config.get("profiles") or {}).get("active") or "default")
@@ -314,16 +452,21 @@ class BridgeState:
     def snapshot(self) -> Dict[str, Any]:
         ext = self.get_active_extension()
         cg = self.config.get("context_guard") or {}
+        policy = self.get_context_guard_policy()
         t_per_card = int(cg.get("est_tokens_per_tool_card") or 2000)
         est_total = self.session.total_est_tokens(t_per_card)
         soft_tok = int(cg.get("soft_warn_tokens") or 120000)
         hard_tok = int(cg.get("hard_warn_tokens") or 250000)
         soft_turns = int(cg.get("soft_warn_turns") or 30)
         hard_turns = int(cg.get("hard_warn_turns") or 60)
+        ctx_pct = min(100, int(round(est_total / max(1, hard_tok) * 100)))
+        if self.session.turn_count > 0 and ctx_pct == 0:
+            ctx_pct = 1
+        thr_pct = int(policy["auto_handoff_threshold_pct"])
 
         level = "ok"
-        if self.session.turn_count >= hard_turns or est_total >= hard_tok:
-            level = "hard"
+        if self.session.turn_count >= hard_turns or est_total >= hard_tok or ctx_pct >= thr_pct:
+            level = "hard" if (self.session.turn_count >= hard_turns or est_total >= hard_tok or ctx_pct >= max(thr_pct + 15, 85)) else "soft"
         elif self.session.turn_count >= soft_turns or est_total >= soft_tok:
             level = "soft"
 
@@ -350,6 +493,7 @@ class BridgeState:
             "extension_outdated": ext_outdated,
             "update": cached_update.to_dict() if cached_update else None,
             "uptime_s": int(time.time() - self.started_at),
+            "browser_hidden": self.browser_hidden,
             "active_profile": self.active_profile_id(),
             "extension_connected": ext is not None,
             "connected_extensions": [
@@ -393,13 +537,23 @@ class BridgeState:
                 "est_input_tokens": self.session.est_input_tokens,
                 "est_output_tokens": self.session.est_output_tokens,
                 "est_total_tokens": est_total,
+                "context_pct": ctx_pct,
                 "guard_level": level,
                 "soft_warn_turns": soft_turns,
                 "soft_warn_tokens": soft_tok,
                 "hard_warn_turns": hard_turns,
                 "hard_warn_tokens": hard_tok,
+                "auto_handoff": policy["auto_handoff"],
+                "auto_handoff_threshold_pct": thr_pct,
+                "retain_recent_pct": policy["retain_recent_pct"],
+                "archive_old_chat": policy["archive_old_chat"],
+                "delete_old_chat_after_handoff": policy["delete_old_chat_after_handoff"],
+                "auto_resume_last_chat": policy["auto_resume_last_chat"],
                 "has_pending_handoff": bool(self.session.pending_handoff_brief),
                 "last_handoff_path": self.session.last_handoff_path,
+                "last_handoff_meta": self.session.last_handoff_meta,
+                "last_resumed_session": self.last_resumed_session,
+                "last_session": self.get_last_session(),
                 "last_error": self.session.last_error,
                 "busy": self.turn_lock.locked(),
                 "lock_owner": self.turn_lock_owner,
@@ -754,6 +908,7 @@ async def execute_web_turn(
         "turnTimeoutS": int(timeout_s),
         "minCapturePx": int(media_cfg.get("min_capture_px") or 128),
         "preferredMode": preferred_mode,
+        "permissionMode": str(state.config.get("permission_mode") or "ask").lower(),
         "prefixConfig": {
             "apply": apply_prefix,
             "app_name": mcp.get("app_name", "Local Shell Mcp"),
@@ -795,12 +950,12 @@ async def execute_web_turn(
                 continue
 
             ev_type = ev.get("type")
-            if ev_type == "TURN_STAGE":
+            if ev_type == "TOOL_EVENT":
+                emitted_tool_notice = True
+                yield {"kind": "tool_event", "event": ev}
+            elif ev_type == "TURN_STAGE":
                 stage = ev.get("stage", "")
-                if stage == "tool_call" and not emitted_tool_notice:
-                    emitted_tool_notice = True
-                    yield {"kind": "delta", "text": "\n> [Gemini Web: invoking MCP tool...]\n\n"}
-                elif stage == "chip_fallback":
+                if stage == "chip_fallback":
                     logger.warning("Turn %s chip fallback: %s", turn_id, ev.get("detail"))
             elif ev_type == "THOUGHT_DELTA":
                 t_delta = ev.get("delta") or ""
@@ -847,7 +1002,7 @@ async def execute_web_turn(
                 if ev.get("activeModel"):
                     ext.active_model = str(ev["activeModel"])
 
-                # Emit any trailing text present in final_text that was not streamed yet
+                # Emit any genuinely unstreamed trailing text without replaying earlier reflows
                 if final_text:
                     if not out_text_acc:
                         out_text_acc = final_text
@@ -857,15 +1012,16 @@ async def execute_web_turn(
                         out_text_acc = final_text
                         yield {"kind": "delta", "text": missing_tail}
                     elif final_text != out_text_acc and len(final_text) > len(out_text_acc):
-                        # Reconcile any formatting reflow where final_text grew past out_text_acc
-                        p = 0
-                        max_p = min(len(out_text_acc), len(final_text))
-                        while p < max_p and out_text_acc[p] == final_text[p]:
-                            p += 1
-                        missing_tail = final_text[p:]
-                        if missing_tail and not out_text_acc.endswith(missing_tail):
-                            out_text_acc = final_text
-                            yield {"kind": "delta", "text": missing_tail}
+                        # Only append if a recent tail anchor of out_text_acc matches near the end of final_text
+                        anchor_len = min(48, len(out_text_acc))
+                        anchor = out_text_acc[-anchor_len:]
+                        idx_match = final_text.rfind(anchor)
+                        if idx_match != -1:
+                            tail_start = idx_match + anchor_len
+                            missing_tail = final_text[tail_start:]
+                            if missing_tail and len(missing_tail) < max(600, len(final_text) // 2):
+                                out_text_acc = final_text
+                                yield {"kind": "delta", "text": missing_tail}
 
                 # Append saved generated image links
                 if saved_media_recs:
@@ -923,78 +1079,329 @@ async def execute_web_turn(
         state.active_turn_queues.pop(turn_id, None)
 
 
+def _build_preview_from_messages(raw_messages: Any, limit: int = 4, max_chars: int = 100) -> List[Dict[str, str]]:
+    """Return compact single-line preview items for the last few messages of a resumed chat."""
+    if not isinstance(raw_messages, list) or not raw_messages:
+        return []
+    out: List[Dict[str, str]] = []
+    for m in raw_messages[-max(1, limit):]:
+        if not isinstance(m, dict):
+            continue
+        role = "user" if str(m.get("role") or "").lower() == "user" else "assistant"
+        raw_txt = re.sub(r"\s+", " ", str(m.get("text") or "")).strip()
+        raw_txt = re.sub(r"[*_`#]+", "", raw_txt).strip()
+        if not raw_txt:
+            continue
+        if len(raw_txt) > max_chars:
+            raw_txt = raw_txt[: max_chars - 1].rstrip() + "…"
+        out.append({"role": role, "text": raw_txt})
+    return out
+
+
+def _sync_session_from_extracted(ext_tr: Dict[str, Any], ctx_stats: Optional[Dict[str, Any]] = None) -> None:
+    """Compute realistic session turns and token counts from extracted transcript + DOM contextStats."""
+    msgs = ext_tr.get("messages") if isinstance(ext_tr.get("messages"), list) else []
+    in_tok = 0
+    out_tok = 0
+    user_cnt = 0
+    asst_cnt = 0
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        txt = str(m.get("text") or "").strip()
+        if not txt:
+            continue
+        tok = estimate_tokens(txt)
+        if str(m.get("role") or "").lower() == "user":
+            user_cnt += 1
+            in_tok += tok
+        else:
+            asst_cnt += 1
+            out_tok += tok
+
+    dom_stats = ctx_stats if isinstance(ctx_stats, dict) else (ext_tr.get("contextStats") if isinstance(ext_tr.get("contextStats"), dict) else {})
+    dom_turns = int(dom_stats.get("turns") or 0)
+    dom_in = int(dom_stats.get("estInTokens") or 0)
+    dom_out = int(dom_stats.get("estOutTokens") or 0)
+    dom_tools = int(dom_stats.get("toolCards") or 0)
+
+    turns = max(dom_turns, user_cnt, asst_cnt)
+    est_in = max(in_tok, dom_in)
+    est_out = max(out_tok, dom_out)
+    # Gemini Web hides thinking traces, tool payloads, and off-viewport virtualized turns:
+    # apply a conservative realistic floor per turn so resumed long chats never show 0%.
+    if turns > 0 and (est_in + est_out) < turns * 900:
+        est_in = max(est_in, turns * 300)
+        est_out = max(est_out, turns * 650)
+
+    if turns > 0:
+        state.session.turn_count = turns
+        state.session.est_input_tokens = est_in
+        state.session.est_output_tokens = est_out
+        state.session.tool_card_count = max(state.session.tool_card_count, dom_tools)
+
+
+async def _fetch_conversation_preview(
+    ext: ExtensionConnection,
+    limit: int = 4,
+    ctx_stats: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, str]]:
+    try:
+        resp = await state.send_ext_request(ext, {"type": "EXTRACT_CONVERSATION"}, timeout_s=10.0)
+        if isinstance(resp, dict) and resp.get("ok"):
+            _sync_session_from_extracted(resp, ctx_stats=ctx_stats)
+            return _build_preview_from_messages(resp.get("messages"), limit=limit)
+    except Exception:
+        pass
+    return []
+
+
+def _slice_recent_verbatim(
+    messages: List[Dict[str, Any]],
+    retain_budget_tokens: int,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], int]:
+    """Split conversation messages into (earlier_messages, recent_verbatim_messages, recent_est_tokens)."""
+    if not messages or retain_budget_tokens <= 0:
+        return list(messages), [], 0
+
+    recent_rev: List[Dict[str, Any]] = []
+    acc_tokens = 0
+    split_idx = len(messages)
+
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        txt = str(msg.get("text") or "").strip()
+        if not txt:
+            split_idx = idx
+            continue
+        tok = estimate_tokens(txt)
+        if acc_tokens + tok <= retain_budget_tokens:
+            recent_rev.append({"role": msg.get("role", "user"), "text": txt})
+            acc_tokens += tok
+            split_idx = idx
+        else:
+            if not recent_rev:
+                # Single latest message exceeds budget: keep its tail proportionally
+                ratio = max(0.15, min(1.0, retain_budget_tokens / max(1, tok)))
+                keep_chars = max(300, int(len(txt) * ratio))
+                snippet = "... [前文已压缩]\n" + txt[-keep_chars:]
+                recent_rev.append({"role": msg.get("role", "user"), "text": snippet})
+                acc_tokens = estimate_tokens(snippet)
+                split_idx = idx
+            break
+
+    recent_rev.reverse()
+    earlier = messages[:split_idx]
+    return earlier, recent_rev, acc_tokens
+
+
 async def perform_handoff(ext: ExtensionConnection) -> Tuple[bool, str, str]:
-    """Summarize current Gemini Web session, save handoff markdown, open fresh chat, reset counters."""
+    """Compress earlier history, preserve recent N% verbatim, archive/optionally delete old chat, open fresh chat."""
     cg = state.config.get("context_guard") or {}
-    handoff_prompt = str(
-        cg.get("handoff_prompt")
-        or "Summarize our current session into a compact handoff brief (<1200 words) for a fresh chat. Do not call any tools."
+    policy = state.get_context_guard_policy()
+    t_per_card = int(cg.get("est_tokens_per_tool_card") or 2000)
+    retain_pct = int(policy["retain_recent_pct"])
+    archive_old = bool(policy["archive_old_chat"])
+    delete_old = bool(policy["delete_old_chat_after_handoff"])
+
+    # 1) Extract full transcript from old Gemini Web DOM before rolling over
+    extracted: Dict[str, Any] = {}
+    try:
+        extracted = await state.send_ext_request(ext, {"type": "EXTRACT_CONVERSATION"}, timeout_s=15.0)
+    except Exception as exc:
+        logger.warning("EXTRACT_CONVERSATION before handoff skipped: %s", exc)
+
+    raw_messages = extracted.get("messages") if isinstance(extracted.get("messages"), list) else []
+    old_url = str(extracted.get("url") or ext.url or "")
+    old_conv_id = str(extracted.get("conversationId") or _extract_conv_id(old_url))
+    old_title = str(extracted.get("title") or "").strip()
+
+    dom_msg_tokens = sum(estimate_tokens(str(m.get("text") or "")) for m in raw_messages if isinstance(m, dict))
+    prev_turns = state.session.turn_count
+    prev_total_tokens = max(state.session.total_est_tokens(t_per_card), dom_msg_tokens)
+    retain_budget_tokens = (
+        max(400, min(45000, int(round(prev_total_tokens * (retain_pct / 100.0)))))
+        if retain_pct > 0 and prev_total_tokens > 0
+        else 0
     )
 
-    summary_parts: List[str] = []
-    final_summary = ""
-    async for ev in execute_web_turn(
-        ext,
-        handoff_prompt,
-        [],
-        apply_prefix=False,
-        new_chat=False,
-        count_in_session=False,
-    ):
-        if ev["kind"] == "delta":
-            summary_parts.append(ev["text"])
-        elif ev["kind"] == "error":
-            return False, f"Handoff summary failed: {ev['error']}", ""
-        elif ev["kind"] == "done":
-            final_summary = ev.get("final_text") or "".join(summary_parts)
+    earlier_msgs, recent_msgs, recent_est_tokens = _slice_recent_verbatim(raw_messages, retain_budget_tokens)
+    recent_verbatim_blocks: List[str] = []
+    for rm in recent_msgs:
+        role_lbl = "用户" if str(rm.get("role") or "").lower() == "user" else "助手"
+        recent_verbatim_blocks.append(f"### [{role_lbl}]\n{rm.get('text', '')}")
+    recent_verbatim_text = "\n\n".join(recent_verbatim_blocks).strip()
 
-    final_summary = final_summary.strip()
-    if not final_summary:
+    # 2) Compress earlier history via Gemini Web (no tools, not counted in session ledger)
+    handoff_prompt = str(
+        cg.get("handoff_prompt")
+        or (
+            "请将本会话中“较早的历史上下文”压缩为一份高保真交接摘要（控制在 1000 词以内，使用中文）："
+            "1) 核心目标与硬性约束；2) 已完成的改动与已验证事实（保留精确文件路径、函数/类名、命令、端口与配置键）；"
+            "3) 关键设计决策与踩过的坑；4) 当前未解决问题与待办事项。严禁调用任何工具。"
+        )
+    )
+    if recent_msgs:
+        handoff_prompt += (
+            f"\n\n（系统说明：最近 {len(recent_msgs)} 条对话原文约占当前总上下文的 {retain_pct}% 将由系统原样保留并随交接包注入新会话，"
+            f"请重点浓缩这之前的较早历史，避免重复最近几条原文。）"
+        )
+
+    summary_parts: List[str] = []
+    earlier_summary = ""
+    if earlier_msgs or not recent_verbatim_text:
+        async for ev in execute_web_turn(
+            ext,
+            handoff_prompt,
+            [],
+            apply_prefix=False,
+            new_chat=False,
+            count_in_session=False,
+        ):
+            if ev["kind"] == "delta":
+                summary_parts.append(ev["text"])
+            elif ev["kind"] == "error":
+                return False, f"Handoff summary failed: {ev['error']}", ""
+            elif ev["kind"] == "done":
+                earlier_summary = (ev.get("final_text") or "".join(summary_parts)).strip()
+
+    if not earlier_summary and not recent_verbatim_text:
         return False, "Handoff summary returned empty text.", ""
 
+    # 3) Assemble combined handoff payload (85% compressed summary + 15% recent verbatim)
+    sections: List[str] = []
+    if earlier_summary:
+        sections.append(f"## 一、较早历史压缩摘要（前 {max(0, 100 - retain_pct)}% 上文）\n\n{earlier_summary}")
+    if recent_verbatim_text:
+        sections.append(
+            f"## 二、最近原文留存（约占原上下文 {retain_pct}% · 共 {len(recent_msgs)} 条 / ~{recent_est_tokens:,} tok）\n\n"
+            f"{recent_verbatim_text}"
+        )
+    combined_brief = "\n\n---\n\n".join(sections).strip()
+
+    # 4) Persist handoff brief (+ full local archive of old chat when enabled)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     handoff_file = HANDOFFS_DIR / f"{stamp}.md"
     handoff_doc = (
         f"# Gemini Web Session Handoff ({stamp})\n\n"
         f"- Profile: `{state.active_profile_id()}`\n"
-        f"- Previous turns: {state.session.turn_count}\n"
-        f"- Previous est tokens: ~{state.session.total_est_tokens(int(cg.get('est_tokens_per_tool_card') or 2000)):,}\n\n"
+        f"- Previous conversation: `{old_title or old_conv_id or 'unknown'}` ({old_url or 'n/a'})\n"
+        f"- Previous turns: {prev_turns}\n"
+        f"- Previous est tokens: ~{prev_total_tokens:,}\n"
+        f"- Retention policy: recent {retain_pct}% verbatim (~{recent_est_tokens:,} tok, {len(recent_msgs)} msgs) + earlier compressed\n\n"
         f"---\n\n"
-        f"{final_summary}\n"
+        f"{combined_brief}\n"
     )
     handoff_file.write_text(handoff_doc, encoding="utf-8")
 
-    # Open a fresh chat to clear DOM bloat & reset context counters
+    archive_path_str = ""
+    if archive_old and raw_messages:
+        safe_cid = re.sub(r"[^a-zA-Z0-9_-]", "", old_conv_id)[:24] or "chat"
+        archive_file = HANDOFFS_DIR / f"archive_{stamp}_{safe_cid}.md"
+        full_transcript_lines = [
+            f"# Archived Gemini Web Conversation ({stamp})",
+            "",
+            f"- Profile: `{state.active_profile_id()}`",
+            f"- Title: `{old_title or safe_cid}`",
+            f"- URL: {old_url or 'n/a'}",
+            f"- Turns: {prev_turns} | Est Tokens: ~{prev_total_tokens:,}",
+            "",
+            "---",
+            "",
+            "## Compressed Handoff Summary",
+            "",
+            earlier_summary or "(none)",
+            "",
+            "---",
+            "",
+            "## Full Original Transcript",
+            "",
+        ]
+        for idx_m, m in enumerate(raw_messages, start=1):
+            role_lbl = "User" if str(m.get("role") or "").lower() == "user" else "Assistant"
+            full_transcript_lines.append(f"### {idx_m}. [{role_lbl}]\n\n{m.get('text', '')}\n")
+        archive_file.write_text("\n".join(full_transcript_lines), encoding="utf-8")
+        archive_path_str = str(archive_file.resolve())
+
+    # 5) Open a fresh chat to clear DOM bloat & reset context counters
+    new_url = "https://gemini.google.com/app"
     try:
-        await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=20.0)
+        opened = await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=25.0)
+        if isinstance(opened, dict) and opened.get("url"):
+            new_url = str(opened["url"])
     except Exception as exc:
         logger.warning("NEW_CHAT after handoff returned warning: %s", exc)
 
+    # 6) Optionally delete old conversation on Gemini Web (only after summary, archive, and NEW_CHAT succeeded)
+    old_deleted = False
+    delete_error = ""
+    new_conv_id = _extract_conv_id(new_url)
+    if delete_old and old_conv_id and old_conv_id != new_conv_id:
+        try:
+            del_resp = await state.send_ext_request(
+                ext,
+                {"type": "DELETE_CONVERSATION", "conversationId": old_conv_id},
+                timeout_s=15.0,
+            )
+            old_deleted = bool(del_resp.get("type") == "CONVERSATION_DELETED" and del_resp.get("ok"))
+            if not old_deleted:
+                delete_error = str(del_resp.get("error") or "Delete conversation returned false")
+        except Exception as exc:
+            delete_error = str(exc)
+            logger.warning("Failed to delete old chat %s after handoff: %s", old_conv_id, exc)
+
     state.session.reset()
-    state.session.pending_handoff_brief = final_summary
+    ext.url = new_url
+    state.session.pending_handoff_brief = combined_brief
     state.session.last_handoff_path = str(handoff_file.resolve())
+    state.session.last_handoff_meta = {
+        "stamp": stamp,
+        "prev_turns": prev_turns,
+        "prev_est_tokens": prev_total_tokens,
+        "retain_recent_pct": retain_pct,
+        "retained_messages": len(recent_msgs),
+        "retained_est_tokens": recent_est_tokens,
+        "archive_path": archive_path_str,
+        "old_conv_id": old_conv_id,
+        "old_chat_deleted": old_deleted,
+        "delete_error": delete_error,
+    }
+    state.save_pending_handoff()
     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
-    return True, final_summary, str(handoff_file.resolve())
+    return True, combined_brief, str(handoff_file.resolve())
 
 
 def context_guard_footer() -> str:
     cg = state.config.get("context_guard") or {}
+    policy = state.get_context_guard_policy()
     t_per_card = int(cg.get("est_tokens_per_tool_card") or 2000)
     est_total = state.session.total_est_tokens(t_per_card)
     soft_turns = int(cg.get("soft_warn_turns") or 30)
     soft_tok = int(cg.get("soft_warn_tokens") or 120000)
     hard_turns = int(cg.get("hard_warn_turns") or 60)
     hard_tok = int(cg.get("hard_warn_tokens") or 250000)
+    ctx_pct = int(round(est_total / max(1, hard_tok) * 100))
+    thr_pct = int(policy["auto_handoff_threshold_pct"])
 
-    if state.session.turn_count >= hard_turns or est_total >= hard_tok:
+    if est_total >= hard_tok:
         return (
-            f"\n\n> [Context HARD limit: ~{est_total // 1000}K est / {state.session.turn_count} turns — "
-            f"strongly recommend running `/handoff` now to roll over to a fresh chat]"
+            f"\n\n> [上下文已达高负载：~{est_total // 1000}K ({ctx_pct}%) / {state.session.turn_count} 轮 — "
+            f"强烈建议执行 `/compact` 压缩滚存到新对话]"
         )
-    if state.session.turn_count >= soft_turns or est_total >= soft_tok:
+    if ctx_pct >= thr_pct:
+        if policy["auto_handoff"]:
+            return (
+                f"\n\n> [上下文已达自动滚存阈值 {thr_pct}%（当前 {ctx_pct}% / {state.session.turn_count} 轮），"
+                f"下一条消息将自动保留最近 {policy['retain_recent_pct']}% 原文 + 压缩更早上文并交接到新会话]"
+            )
         return (
-            f"\n\n> [Context: ~{est_total // 1000}K est / {state.session.turn_count} turns — "
-            f"run `/handoff` to roll over to a fresh chat]"
+            f"\n\n> [上下文已达 {ctx_pct}%（阈值 {thr_pct}% / {state.session.turn_count} 轮）— "
+            f"可运行 `/compact` 滚存交接，或执行 `/compact auto on` 开启自动滚存]"
+        )
+    if ctx_pct >= max(25, thr_pct - 15):
+        return (
+            f"\n\n> [上下文：~{est_total // 1000}K ({ctx_pct}%) / {state.session.turn_count} 轮 — "
+            f"可随时运行 `/compact` 压缩滚存]"
         )
     return ""
 
@@ -1589,7 +1996,7 @@ async def stream_turn_chunks(
 
     directive = parse_slash_directive(parsed.text)
 
-    # 1) /status — instant local report, does not touch Gemini Web
+    # 1) /status (/doctor) — instant local report, does not touch Gemini Web
     if directive.command == "status":
         md = format_status_markdown()
         yield build_gemini_chunk(
@@ -1598,6 +2005,24 @@ async def stream_turn_chunks(
             usage_metadata={"promptTokenCount": estimate_tokens(parsed.text), "candidatesTokenCount": estimate_tokens(md), "totalTokenCount": estimate_tokens(parsed.text) + estimate_tokens(md)},
             model_version=model_alias,
         )
+        return
+
+    # 1.5) /context — Claude Code-style instant context usage & memory policy report
+    if directive.command == "context":
+        snap = state.snapshot()
+        sess = snap["session"]
+        pol = state.get_context_guard_policy()
+        md = (
+            "### Context & Memory (`/context`)\n"
+            f"- **当前会话占用**: `{sess['turn_count']}` 轮 · `{sess['tool_card_count']}` 工具卡 · "
+            f"`~{sess['est_total_tokens']:,} / {sess['hard_warn_tokens']:,}` tokens (`{sess['context_pct']}%`, `{sess['guard_level']}`)\n"
+            f"- **自动压缩滚存**: `{'开启' if pol['auto_handoff'] else '关闭'}`（阈值 `{pol['auto_handoff_threshold_pct']}%`，`/compact threshold <30-95>`）\n"
+            f"- **原文留存比例**: 最近 `{pol['retain_recent_pct']}%` 原文保留 + 更早 `{100 - pol['retain_recent_pct']}%` 压缩（`/compact retain <0-40>`）\n"
+            f"- **旧会话处理**: 本地归档 `{'开启' if pol['archive_old_chat'] else '关闭'}` · 交接后删旧网页 `{'开启' if pol['delete_old_chat_after_handoff'] else '关闭'}`\n"
+            f"- **启动自动续接**: `{'开启' if pol['auto_resume_last_chat'] else '关闭'}`（`/compact resume on|off`）\n"
+            f"- **快捷操作**: `/compact` 立即压缩并开新会话 · `/clear` 清空开新对话 · `/resume` 切历史"
+        )
+        yield build_gemini_chunk(md, finish_reason="STOP", model_version=model_alias)
         return
 
     ext = state.get_active_extension()
@@ -1695,6 +2120,9 @@ async def stream_turn_chunks(
             )
             if resp.get("thinkingLevel"):
                 ext.thinking_level = str(resp["thinkingLevel"])
+                if target_lvl:
+                    state.config["thinking_level"] = ext.thinking_level
+                    save_config(state.config)
             if resp.get("activeModel"):
                 ext.active_model = str(resp["activeModel"])
             if isinstance(resp.get("levels"), list):
@@ -1807,11 +2235,39 @@ async def stream_turn_chunks(
                 if resp.get("ok"):
                     item = resp.get("item") or {}
                     state.session.reset()
-                    if item.get("url"):
-                        ext.url = str(item["url"])
+                    ctx_stats = resp.get("contextStats")
+                    if isinstance(ctx_stats, dict) and int(ctx_stats.get("turns") or 0) > 0:
+                        state.session.turn_count = int(ctx_stats.get("turns") or 0)
+                        state.session.est_input_tokens = int(ctx_stats.get("estInTokens") or 0)
+                        state.session.est_output_tokens = int(ctx_stats.get("estOutTokens") or 0)
+                        state.session.tool_card_count = int(ctx_stats.get("toolCards") or 0)
+                    resumed_url = str(item.get("url") or ext.url or "")
+                    resumed_title = str(item.get("title") or target_chat)
+                    if resumed_url:
+                        ext.url = resumed_url
+                        state.record_last_session(
+                            ext.profile_id or state.active_profile_id(),
+                            ext.url,
+                            resumed_title,
+                        )
+                    preview_items = await _fetch_conversation_preview(ext, limit=4, ctx_stats=ctx_stats)
+                    state.last_resumed_session = {
+                        "ok": True,
+                        "title": resumed_title,
+                        "url": resumed_url,
+                        "turns": state.session.turn_count,
+                        "preview": preview_items,
+                        "ts": time.time(),
+                    }
                     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                    preview_lines: List[str] = []
+                    if preview_items:
+                        preview_lines.append("\n**最近对话摘录：**")
+                        for pm in preview_items:
+                            rl = "你" if pm.get("role") == "user" else "Gemini"
+                            preview_lines.append(f"- **{rl}**: {pm.get('text', '')}")
                     yield build_gemini_chunk(
-                        t("srv.history.switched", lang=lang, title=item.get("title") or target_chat),
+                        t("srv.history.switched", lang=lang, title=resumed_title) + ("\n" + "\n".join(preview_lines) if preview_lines else ""),
                         finish_reason="STOP",
                         model_version=model_alias,
                     )
@@ -1861,7 +2317,7 @@ async def stream_turn_chunks(
                 yield build_gemini_chunk(f"Failed to open new chat: `{exc}`", finish_reason="STOP", model_version=model_alias)
                 return
             state.session.reset()
-            state.session.pending_handoff_brief = ""
+            state.clear_pending_handoff()
             ephemeral_started_fresh = True
             if isinstance(opened.get("tabId"), int) and opened.get("tabId") > 0:
                 pinned_tab_id = int(opened["tabId"])
@@ -1874,31 +2330,101 @@ async def stream_turn_chunks(
             # Fall through to send the remaining prompt
             prompt_to_send = directive.arg
             apply_prefix = _should_apply_prefix(None)
-        # 5) /handoff or /handoff <next_prompt>
+        # 5) /handoff [status|threshold|retain|auto|archive|delete|resume|<next_prompt>]
         elif directive.command == "handoff":
-            yield build_gemini_chunk("> [Handoff: summarizing current chat before rolling over...]\n\n", model_version=model_alias)
+            arg_str = directive.arg.strip()
+            arg_parts = arg_str.split()
+            sub_cmd = arg_parts[0].lower() if arg_parts else ""
+            if sub_cmd in {"status", "config", "threshold", "retain", "auto", "archive", "delete", "resume"}:
+                cg_cfg = state.config.setdefault("context_guard", {})
+                if sub_cmd in {"status", "config"}:
+                    pol = state.get_context_guard_policy()
+                    msg = (
+                        "### 记忆与滚存交接策略 (`context_guard`)\n"
+                        f"- **自动滚存**: `{'开启' if pol['auto_handoff'] else '关闭'}` (`/handoff auto on|off`)\n"
+                        f"- **自动触发阈值**: `{pol['auto_handoff_threshold_pct']}%` (`/handoff threshold 30~95`)\n"
+                        f"- **最近原文留存比例**: `{pol['retain_recent_pct']}%`（其余 {100 - pol['retain_recent_pct']}% 压缩，`/handoff retain 0~40`）\n"
+                        f"- **旧会话本地归档**: `{'开启' if pol['archive_old_chat'] else '关闭'}` (`/handoff archive on|off`)\n"
+                        f"- **交接后删除旧网页会话**: `{'开启' if pol['delete_old_chat_after_handoff'] else '关闭'}` (`/handoff delete on|off`)\n"
+                        f"- **启动默认续接上次会话**: `{'开启' if pol['auto_resume_last_chat'] else '关闭'}` (`/handoff resume on|off`)"
+                    )
+                    yield build_gemini_chunk(msg, finish_reason="STOP", model_version=model_alias)
+                    return
+                val_raw = arg_parts[1].strip().lower() if len(arg_parts) >= 2 else ""
+                if sub_cmd == "threshold":
+                    m_num = re.search(r"(\d+)", val_raw)
+                    if not m_num:
+                        yield build_gemini_chunk("用法: `/handoff threshold <30-95>`（例如 `/handoff threshold 60`）", finish_reason="STOP", model_version=model_alias)
+                        return
+                    v = max(30, min(95, int(m_num.group(1))))
+                    cg_cfg["auto_handoff_threshold_pct"] = v
+                    save_config(state.config)
+                    await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                    yield build_gemini_chunk(f"已将自动滚存阈值调整为 **`{v}%`**。", finish_reason="STOP", model_version=model_alias)
+                    return
+                if sub_cmd == "retain":
+                    m_num = re.search(r"(\d+)", val_raw)
+                    if not m_num:
+                        yield build_gemini_chunk("用法: `/handoff retain <0-40>`（例如 `/handoff retain 15`）", finish_reason="STOP", model_version=model_alias)
+                        return
+                    v = max(0, min(40, int(m_num.group(1))))
+                    cg_cfg["retain_recent_pct"] = v
+                    save_config(state.config)
+                    await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                    yield build_gemini_chunk(f"已将原文留存比例调整为 **`{v}%`**（更早 {100 - v}% 上文自动压缩）。", finish_reason="STOP", model_version=model_alias)
+                    return
+                bool_map = {
+                    "auto": ("auto_handoff", "自动滚存交接"),
+                    "archive": ("archive_old_chat", "旧会话本地归档"),
+                    "delete": ("delete_old_chat_after_handoff", "交接后自动删除网页旧会话"),
+                    "resume": ("auto_resume_last_chat", "启动默认续接上次会话"),
+                }
+                if val_raw not in {"on", "off", "true", "false", "1", "0"}:
+                    yield build_gemini_chunk(f"用法: `/handoff {sub_cmd} on` 或 `/handoff {sub_cmd} off`", finish_reason="STOP", model_version=model_alias)
+                    return
+                flag = val_raw in {"on", "true", "1"}
+                key_name, label_zh = bool_map[sub_cmd]
+                cg_cfg[key_name] = flag
+                save_config(state.config)
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                yield build_gemini_chunk(f"已{'开启' if flag else '关闭'} **{label_zh}**。", finish_reason="STOP", model_version=model_alias)
+                return
+
+            pol = state.get_context_guard_policy()
+            yield build_gemini_chunk(
+                f"> [滚存交接：保留最近 {pol['retain_recent_pct']}% 原文 + 压缩更早上文，正在交接到新会话...]\n\n",
+                model_version=model_alias,
+            )
             ok, summary_or_err, handoff_path = await perform_handoff(ext)
             if not ok:
                 yield build_gemini_chunk(f"**Handoff failed:** {summary_or_err}", finish_reason="STOP", model_version=model_alias)
                 return
+            meta = state.session.last_handoff_meta or {}
             file_link = f"file:///{Path(handoff_path).as_posix()}"
+            archive_line = ""
+            if meta.get("archive_path"):
+                a_path = Path(str(meta["archive_path"]))
+                archive_line = f"\n- 完整旧会话本地归档: [{a_path.name}](file:///{a_path.as_posix()})"
+            del_line = ""
+            if pol["delete_old_chat_after_handoff"]:
+                del_line = "\n- 网页端旧会话: " + ("已自动删除" if meta.get("old_chat_deleted") else f"删除跳过 ({meta.get('delete_error') or '无旧会话ID'})")
             if not directive.arg and not parsed.images:
                 msg = (
-                    f"### Session Handoff Complete\n"
-                    f"- Saved brief: [{Path(handoff_path).name}]({file_link})\n"
-                    f"- Opened a fresh Gemini Web chat and reset counters to `0`.\n"
-                    f"- Your next turn will automatically receive this handoff brief.\n\n"
+                    f"### 会话滚存交接完成\n"
+                    f"- 交接简报: [{Path(handoff_path).name}]({file_link}){archive_line}{del_line}\n"
+                    f"- 留存结构: 最近 `{meta.get('retain_recent_pct', pol['retain_recent_pct'])}%` 原文（{meta.get('retained_messages', 0)} 条 / ~{meta.get('retained_est_tokens', 0):,} tok）+ 更早历史压缩摘要\n"
+                    f"- 已切换到全新空白对话；直接输入下一句即自动带入该交接包开始（已持久化，重启软件也不会丢失）。\n\n"
                     f"---\n{summary_or_err}"
                 )
                 yield build_gemini_chunk(msg, finish_reason="STOP", model_version=model_alias)
                 return
             # Immediately seed the fresh chat with brief + next_prompt
             yield build_gemini_chunk(
-                f"> [Handoff saved to [{Path(handoff_path).name}]({file_link}); continuing in fresh chat...]\n\n",
+                f"> [交接包已保存 [{Path(handoff_path).name}]({file_link})，直接在新会话继续执行...]\n\n",
                 model_version=model_alias,
             )
             brief = state.session.pending_handoff_brief
-            state.session.pending_handoff_brief = ""
+            state.clear_pending_handoff()
             prompt_to_send = f"[Session Handoff Brief]\n{brief}\n\n[User Request]\n{directive.arg}"
             apply_prefix = _should_apply_prefix(None)
         else:
@@ -1940,29 +2466,42 @@ async def stream_turn_chunks(
                     ext.url = str(opened["url"])
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
 
-            # Optional auto_handoff if hard limit reached before a normal turn
+            # Configurable auto_handoff strictly governed by token context % >= auto_handoff_threshold_pct
+            # (never falsely trigger compaction on 36 short turns when token usage is only 14%!)
             cg = state.config.get("context_guard") or {}
+            policy = state.get_context_guard_policy()
             t_per_card = int(cg.get("est_tokens_per_tool_card") or 2000)
             est_now = state.session.total_est_tokens(t_per_card)
-            hard_turns = int(cg.get("hard_warn_turns") or 60)
             hard_tok = int(cg.get("hard_warn_tokens") or 250000)
-            if cg.get("auto_handoff") and (
-                state.session.turn_count >= hard_turns
-                or est_now >= hard_tok
+            thr_pct = int(policy["auto_handoff_threshold_pct"])
+            ctx_pct_now = (est_now / max(1, hard_tok)) * 100.0
+            if (
+                not ephemeral_req
+                and policy["auto_handoff"]
+                and state.session.turn_count >= 1
+                and ctx_pct_now >= thr_pct
             ):
                 yield build_gemini_chunk(
-                    f"> [Auto-Handoff: context limit reached ({state.session.turn_count} turns / ~{est_now // 1000}K est tok) — summarizing and rolling over to a fresh chat...]\n\n",
+                    f"> [自动滚存交接：当前上下文已达 {int(round(ctx_pct_now))}%（阈值 {thr_pct}% / {state.session.turn_count} 轮）— "
+                    f"保留最近 {policy['retain_recent_pct']}% 原文、压缩更早上文并交接到新会话...]\n\n",
                     model_version=model_alias,
                 )
                 ok, _, h_path = await perform_handoff(ext)
                 if ok:
+                    meta = state.session.last_handoff_meta or {}
                     h_link = f"file:///{Path(h_path).as_posix()}"
+                    extra_tags: List[str] = []
+                    if meta.get("archive_path"):
+                        extra_tags.append("旧会话已本地归档")
+                    if meta.get("old_chat_deleted"):
+                        extra_tags.append("网页旧会话已删除")
+                    extra_str = (" · " + " · ".join(extra_tags)) if extra_tags else ""
                     yield build_gemini_chunk(
-                        f"> [Auto-Handoff complete: saved [{Path(h_path).name}]({h_link}), opened fresh chat & reset counters to 0. Continuing your request...]\n\n",
+                        f"> [自动交接完成：已保存 [{Path(h_path).name}]({h_link}){extra_str}，正在新会话直接继续你的请求...]\n\n",
                         model_version=model_alias,
                     )
                 else:
-                    yield build_gemini_chunk("> [Auto-Handoff skipped due to summary error; continuing current chat.]\n\n", model_version=model_alias)
+                    yield build_gemini_chunk("> [自动滚存交接失败，已跳过并在当前会话继续。]\n\n", model_version=model_alias)
 
             # Preserve external client context (e.g. T3 Code / stateless API clients):
             # - Inject concise systemInstruction on turn 0 (or whenever full history is re-seeded)
@@ -1981,9 +2520,9 @@ async def stream_turn_chunks(
                 prompt_to_send = "\n\n".join(context_blocks) + f"\n\n[Current User Request]\n{prompt_to_send}"
 
             # If a previous /handoff queued a brief, prepend it once on the fresh chat
-            if state.session.pending_handoff_brief:
+            if state.session.pending_handoff_brief and not ephemeral_req:
                 brief = state.session.pending_handoff_brief
-                state.session.pending_handoff_brief = ""
+                state.clear_pending_handoff()
                 prompt_to_send = f"[Session Handoff Brief]\n{brief}\n\n[User Request]\n{prompt_to_send}"
 
         # Execute the turn on Gemini Web
@@ -1998,7 +2537,9 @@ async def stream_turn_chunks(
             target_tab_id=pinned_tab_id,
             strict_target_tab=bool(ephemeral_req and pinned_tab_id),
         ):
-            if ev["kind"] == "thought":
+            if ev["kind"] == "tool_event":
+                yield {"bridgeEvent": ev["event"]}
+            elif ev["kind"] == "thought":
                 yield build_gemini_chunk(ev["text"], thought=True, model_version=model_alias)
             elif ev["kind"] == "delta":
                 yield build_gemini_chunk(ev["text"], model_version=model_alias)
@@ -2032,6 +2573,28 @@ async def stream_turn_chunks(
                     turn_done_tab_id=ev.get("turn_done_tab_id"),
                 )
                 footer = context_guard_footer()
+                if not ephemeral_req:
+                    pid_now = ext.profile_id or state.active_profile_id()
+                    conv_url_now = str(ev.get("conversation_url") or ext.url or "")
+                    prev_entry = state.get_last_session(pid_now) or {}
+                    prev_list = list(prev_entry.get("preview") or []) if prev_entry.get("conv_id") == _extract_conv_id(conv_url_now) else []
+                    u_snip = _build_preview_from_messages([{"role": "user", "text": parsed.text}], limit=1)
+                    a_snip = _build_preview_from_messages([{"role": "assistant", "text": str(ev.get("final_text") or "")}], limit=1)
+                    merged_prev = (prev_list + u_snip + a_snip)[-4:]
+                    cg_now = state.config.get("context_guard") or {}
+                    t_card_now = int(cg_now.get("est_tokens_per_tool_card") or 2000)
+                    hard_tok_now = max(1, int(cg_now.get("hard_warn_tokens") or 250000))
+                    pct_now = min(100, int(round(state.session.total_est_tokens(t_card_now) / hard_tok_now * 100)))
+                    if state.session.turn_count > 0 and pct_now == 0:
+                        pct_now = 1
+                    state.record_last_session(
+                        pid_now,
+                        conv_url_now,
+                        turns=state.session.turn_count,
+                        ctx_pct=pct_now,
+                        preview=merged_prev,
+                    )
+                    _schedule_post_turn_usage_sync(ext)
                 yield build_gemini_chunk(
                     footer,
                     finish_reason="STOP",
@@ -2039,6 +2602,42 @@ async def stream_turn_chunks(
                     model_version=model_alias,
                 )
                 return
+
+
+_USAGE_SYNC_INFLIGHT = False
+
+
+def _schedule_post_turn_usage_sync(ext: ExtensionConnection) -> None:
+    """Asynchronously refresh official Gemini Web usage limits after a completed interactive turn."""
+    usage_cfg = state.config.get("usage") if isinstance(state.config.get("usage"), dict) else {}
+    if not bool(usage_cfg.get("auto_sync_after_turn", usage_cfg.get("auto_sync_enabled", True))):
+        return
+
+    async def _runner() -> None:
+        global _USAGE_SYNC_INFLIGHT
+        if _USAGE_SYNC_INFLIGHT:
+            return
+        _USAGE_SYNC_INFLIGHT = True
+        try:
+            await asyncio.sleep(1.8)
+            if ext.client_id not in state.extensions:
+                return
+            if state.turn_lock.locked():
+                return
+            resp = await state.send_ext_request(ext, {"type": "FETCH_OFFICIAL_USAGE"}, timeout_s=35.0)
+            if resp and resp.get("type") == "OFFICIAL_USAGE":
+                pid = ext.profile_id or state.active_profile_id()
+                state.official_usage[pid] = resp
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+        except Exception as exc:
+            logger.debug("Post-turn official usage sync skipped: %s", exc)
+        finally:
+            _USAGE_SYNC_INFLIGHT = False
+
+    try:
+        asyncio.create_task(_runner())
+    except RuntimeError:
+        pass
 
 
 def _should_apply_prefix(override: Optional[bool]) -> bool:
@@ -2322,16 +2921,174 @@ async def extension_websocket(ws: WebSocket) -> None:
     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
 
     # Post-connect automation:
-    # 1) Immediately switch to configured default mode (e.g. Task) on a fresh /app page
-    # 2) Auto-sync official Gemini Web Usage limits shortly after connect
+    # 1) Immediately switch to configured default mode (e.g. Chat) on a fresh /app page
+    # 2) Auto-resume previous conversation with retries & extract recent preview snippets
+    # 3) Auto-sync official Gemini Web Usage limits shortly after connect
     async def _initial_post_connect_sync(c: ExtensionConnection) -> None:
-        # Wait briefly for initial HELLO/editor_ready
-        for _ in range(15):
-            await asyncio.sleep(0.4)
+        policy = state.get_context_guard_policy()
+        pid = c.profile_id or state.active_profile_id()
+        last_sess = state.get_last_session(pid)
+        want_direct_resume = bool(
+            policy["auto_resume_last_chat"]
+            and not state._auto_resume_attempted
+            and not state.session.pending_handoff_brief
+            and last_sess
+            and (last_sess.get("conv_id") or last_sess.get("url"))
+        )
+
+        # Wait briefly for initial HELLO url; if landing on blank /app with a saved session URL,
+        # navigate directly to the saved conversation right away instead of waiting 8s for blank /app!
+        for _ in range(8):
+            await asyncio.sleep(0.25)
             if c.client_id not in state.extensions:
                 return
-            if c.editor_ready or c.url:
+            if c.url or c.editor_ready:
                 break
+
+        def _compute_ctx_pct() -> int:
+            cg_x = state.config.get("context_guard") or {}
+            t_card_x = int(cg_x.get("est_tokens_per_tool_card") or 2000)
+            hard_x = max(1, int(cg_x.get("hard_warn_tokens") or 250000))
+            p = min(100, int(round(state.session.total_est_tokens(t_card_x) / hard_x * 100)))
+            return 1 if (state.session.turn_count > 0 and p == 0) else p
+
+        # Fast-path 1: Chrome already opened directly on /app/<id> (via Start-Engine.ps1) -> wait for editor & extract FIRST
+        if c.url and _extract_conv_id(c.url):
+            for _ in range(25):
+                if c.client_id not in state.extensions:
+                    return
+                if c.editor_ready:
+                    break
+                await asyncio.sleep(0.35)
+            if not state.last_resumed_session and c.client_id in state.extensions and not state.turn_lock.locked():
+                try:
+                    ext_tr = await state.send_ext_request(c, {"type": "EXTRACT_CONVERSATION"}, timeout_s=10.0)
+                    if isinstance(ext_tr, dict) and ext_tr.get("ok"):
+                        _sync_session_from_extracted(ext_tr)
+                        raw_t = str(ext_tr.get("title") or "").strip()
+                        saved_t = str((last_sess or {}).get("title") or "").strip()
+                        looks_id = bool(raw_t and re.fullmatch(r"[0-9a-f]{12,}", raw_t, re.I))
+                        title_now = saved_t if (looks_id and saved_t) else (raw_t or saved_t or _extract_conv_id(c.url))
+                        preview_items = _build_preview_from_messages(ext_tr.get("messages"), limit=4)
+                        state.record_last_session(
+                            pid, c.url, title_now,
+                            turns=state.session.turn_count, ctx_pct=_compute_ctx_pct(), preview=preview_items,
+                        )
+                        state.last_resumed_session = {
+                            "ok": True,
+                            "title": title_now,
+                            "url": c.url,
+                            "turns": state.session.turn_count,
+                            "preview": preview_items,
+                            "ts": time.time(),
+                        }
+                        state._auto_resume_attempted = True
+                        await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                except Exception as exc:
+                    logger.debug("Fast-path initial conversation extract skipped: %s", exc)
+
+        # Fast-path 2: Landed on blank /app while auto_resume_last_chat is ON -> navigate directly before switching thinking
+        elif (
+            policy["auto_resume_last_chat"]
+            and not state._auto_resume_attempted
+            and not state.session.pending_handoff_brief
+            and c.client_id in state.extensions
+            and not state.turn_lock.locked()
+            and (not c.url or c.url.rstrip("/").endswith("/app"))
+        ):
+            if not want_direct_resume:
+                for _ in range(20):
+                    if c.client_id not in state.extensions:
+                        return
+                    if c.editor_ready:
+                        break
+                    await asyncio.sleep(0.35)
+            resume_target = (
+                str((last_sess or {}).get("conv_id") or (last_sess or {}).get("url") or "").strip()
+                or "1"
+            )
+            resumed_ok = False
+            for r_attempt in range(3):
+                if c.client_id not in state.extensions or state.turn_lock.locked():
+                    break
+                if c.url and _extract_conv_id(c.url):
+                    resumed_ok = True
+                    break
+                try:
+                    logger.info("Auto-resuming last session on startup: target=%s (attempt %d)", resume_target, r_attempt + 1)
+                    if resume_target == "1" or r_attempt > 0:
+                        try:
+                            await state.send_ext_request(c, {"type": "LIST_CONVERSATIONS"}, timeout_s=12.0)
+                        except Exception:
+                            pass
+                    r_resp = await state.send_ext_request(
+                        c,
+                        {"type": "OPEN_CONVERSATION", "target": resume_target},
+                        timeout_s=22.0,
+                    )
+                    if not (r_resp and r_resp.get("ok")) and resume_target != "1":
+                        r_resp = await state.send_ext_request(
+                            c,
+                            {"type": "OPEN_CONVERSATION", "target": "1"},
+                            timeout_s=22.0,
+                        )
+                    if r_resp and r_resp.get("ok"):
+                        item = r_resp.get("item") or {}
+                        state.session.reset()
+                        ctx_stats = r_resp.get("contextStats")
+                        if isinstance(ctx_stats, dict) and int(ctx_stats.get("turns") or 0) > 0:
+                            state.session.turn_count = int(ctx_stats.get("turns") or 0)
+                            state.session.est_input_tokens = int(ctx_stats.get("estInTokens") or 0)
+                            state.session.est_output_tokens = int(ctx_stats.get("estOutTokens") or 0)
+                            state.session.tool_card_count = int(ctx_stats.get("toolCards") or 0)
+                        resumed_url = str(item.get("url") or c.url or "")
+                        raw_item_title = str(item.get("title") or "").strip()
+                        saved_title = str((last_sess or {}).get("title") or "").strip()
+                        looks_like_id = bool(raw_item_title and re.fullmatch(r"[0-9a-f]{12,}", raw_item_title, re.I))
+                        resumed_title = (
+                            saved_title
+                            if (looks_like_id and saved_title and not re.fullmatch(r"[0-9a-f]{12,}", saved_title, re.I))
+                            else (raw_item_title or saved_title or "最近会话")
+                        )
+                        preview_items = await _fetch_conversation_preview(c, limit=4, ctx_stats=ctx_stats)
+                        if resumed_url:
+                            c.url = resumed_url
+                            state.record_last_session(
+                                pid, resumed_url, resumed_title,
+                                turns=state.session.turn_count, ctx_pct=_compute_ctx_pct(), preview=preview_items,
+                            )
+                        state.last_resumed_session = {
+                            "ok": True,
+                            "title": resumed_title,
+                            "url": resumed_url,
+                            "turns": state.session.turn_count,
+                            "preview": preview_items,
+                            "ts": time.time(),
+                        }
+                        state._auto_resume_attempted = True
+                        resumed_ok = True
+                        await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                        break
+                except Exception as exc:
+                    logger.debug("Auto-resume attempt %d skipped: %s", r_attempt + 1, exc)
+                await asyncio.sleep(1.8)
+            if not resumed_ok:
+                logger.info("Auto-resume did not find a hydrated conversation yet; will retry on reconnect if needed.")
+        else:
+            # Blank chat startup: wait for editor_ready before mode/thinking sync
+            for _ in range(25):
+                if c.client_id not in state.extensions:
+                    return
+                if c.editor_ready:
+                    break
+                await asyncio.sleep(0.35)
+
+        desired_perm = str(state.config.get("permission_mode") or "ask").lower()
+        if desired_perm in {"readonly", "ask", "auto"} and c.client_id in state.extensions:
+            try:
+                await state.send_ext_request(c, {"type": "SET_PERMISSION_MODE", "mode": desired_perm}, timeout_s=8.0)
+            except Exception as exc:
+                logger.debug("Initial permission mode sync skipped: %s", exc)
 
         desired_mode = str(state.config.get("gemini_mode") or "task").lower()
         if (
@@ -2356,21 +3113,68 @@ async def extension_websocket(ws: WebSocket) -> None:
                     logger.debug("Initial auto mode switch attempt failed: %s", exc)
                 await asyncio.sleep(1.2)
 
-        await asyncio.sleep(2.5)
-        if not bool((state.config.get("usage") or {}).get("auto_sync_enabled", False)):
+        desired_think = str(state.config.get("thinking_level") or "").strip().lower()
+        if (
+            desired_think in {"low", "medium", "high", "auto"}
+            and desired_mode == "chat"
+            and c.client_id in state.extensions
+            and not state.turn_lock.locked()
+        ):
+            if not c.thinking_level:
+                c.thinking_level = desired_think
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+            try:
+                t_resp = await state.send_ext_request(c, {"type": "SWITCH_THINKING", "target": desired_think}, timeout_s=12.0)
+                if t_resp and t_resp.get("ok") and t_resp.get("thinkingLevel"):
+                    c.thinking_level = str(t_resp["thinkingLevel"])
+                    await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+            except Exception as exc:
+                logger.debug("Initial thinking level restore skipped: %s", exc)
+
+        # Auto-scan available Gemini Web models on connect/startup so model selector is immediately populated
+        if c.client_id in state.extensions and not c.available_models and not state.turn_lock.locked():
+            try:
+                logger.info("Auto-scanning available Gemini Web models on connect...")
+                m_resp = await state.send_ext_request(c, {"type": "LIST_MODELS"}, timeout_s=15.0)
+                if isinstance(m_resp, dict):
+                    if isinstance(m_resp.get("models"), list) and m_resp["models"]:
+                        c.available_models = [str(x) for x in m_resp["models"] if str(x).strip()]
+                    if m_resp.get("activeModel"):
+                        c.active_model = str(m_resp["activeModel"])
+                    if m_resp.get("thinkingLevel"):
+                        c.thinking_level = str(m_resp["thinkingLevel"])
+                    await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+            except Exception as exc:
+                logger.debug("Initial auto model scan skipped: %s", exc)
+
+        await asyncio.sleep(1.5)
+        if not bool((state.config.get("usage") or {}).get("auto_sync_enabled", True)):
             return
         if c.client_id not in state.extensions:
             return
         pid = c.profile_id or state.active_profile_id()
-        if pid in state.official_usage:
+        existing_u = state.official_usage.get(pid)
+        has_valid_u = isinstance(existing_u, dict) and (
+            existing_u.get("currentPct") is not None or existing_u.get("weeklyPct") is not None
+        )
+        if has_valid_u:
             return
-        if state.turn_lock.locked():
-            return
-        try:
-            logger.info("Auto-syncing official Usage limits for profile=%s", pid)
-            await state.send_ext_request(c, {"type": "FETCH_OFFICIAL_USAGE"}, timeout_s=35.0)
-        except Exception as exc:
-            logger.debug("Initial auto usage sync skipped: %s", exc)
+        for u_attempt in range(2):
+            if c.client_id not in state.extensions or state.turn_lock.locked():
+                return
+            try:
+                logger.info("Auto-syncing official Usage limits for profile=%s (attempt %d)", pid, u_attempt + 1)
+                u_resp = await state.send_ext_request(c, {"type": "FETCH_OFFICIAL_USAGE"}, timeout_s=38.0)
+                if isinstance(u_resp, dict) and (
+                    u_resp.get("currentPct") is not None or u_resp.get("weeklyPct") is not None
+                ):
+                    state.official_usage[pid] = u_resp
+                    await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                    return
+            except Exception as exc:
+                logger.debug("Initial auto usage sync attempt %d skipped: %s", u_attempt + 1, exc)
+            if u_attempt == 0:
+                await asyncio.sleep(4.0)
 
     asyncio.create_task(_initial_post_connect_sync(conn))
 
@@ -2403,8 +3207,10 @@ async def extension_websocket(ws: WebSocket) -> None:
                     conn.url = str(msg.get("url") or "")
                 if msg.get("activeModel") is not None:
                     conn.active_model = str(msg.get("activeModel") or "")
-                if msg.get("thinkingLevel") is not None:
+                if msg.get("thinkingLevel"):
                     conn.thinking_level = str(msg.get("thinkingLevel") or "")
+                elif not conn.thinking_level and state.config.get("thinking_level"):
+                    conn.thinking_level = str(state.config.get("thinking_level") or "")
                 if msg.get("chatMode"):
                     incoming_mode = str(msg.get("chatMode"))
                     # Never let a stale fallback "Chat" overwrite "Task" while inside a /app/<id> conversation
@@ -2421,7 +3227,21 @@ async def extension_websocket(ws: WebSocket) -> None:
                     conn.available_thinking_levels = [str(x) for x in msg["availableThinkingLevels"]]
                 if isinstance(msg.get("aaStats"), dict):
                     conn.aa_stats = msg["aaStats"]
-                if isinstance(msg.get("userTurns"), int) and msg["userTurns"] > state.session.turn_count:
+                ctx_stats = msg.get("contextStats")
+                if isinstance(ctx_stats, dict) and int(ctx_stats.get("turns") or 0) > 0:
+                    dom_turns = int(ctx_stats.get("turns") or 0)
+                    dom_in = int(ctx_stats.get("estInTokens") or 0)
+                    dom_out = int(ctx_stats.get("estOutTokens") or 0)
+                    dom_tools = int(ctx_stats.get("toolCards") or 0)
+                    if dom_turns > state.session.turn_count:
+                        state.session.turn_count = dom_turns
+                    if dom_in > state.session.est_input_tokens:
+                        state.session.est_input_tokens = dom_in
+                    if dom_out > state.session.est_output_tokens:
+                        state.session.est_output_tokens = dom_out
+                    if dom_tools > state.session.tool_card_count:
+                        state.session.tool_card_count = dom_tools
+                elif isinstance(msg.get("userTurns"), int) and msg["userTurns"] > state.session.turn_count:
                     # Auto-recognize existing turns if attached to an already-populated Gemini Web chat
                     state.session.turn_count = msg["userTurns"]
                     if state.session.est_input_tokens == 0:
@@ -2458,8 +3278,10 @@ async def extension_websocket(ws: WebSocket) -> None:
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
                 continue
 
-            if mtype in {"MODELS_LIST", "THINKING_RESULT", "CHAT_MODE_RESULT", "CONVERSATIONS_LIST", "CONVERSATION_OPENED", "CONVERSATION_RENAMED", "CONVERSATION_DELETED", "STOP_TURN_RESULT", "DOM_INSPECT_RESULT", "NEW_CHAT_DONE", "UPLOAD_RESULT", "RELOAD_ACK", "COMMAND_ERROR"}:
+            if mtype in {"MODELS_LIST", "THINKING_RESULT", "CHAT_MODE_RESULT", "PERMISSION_MODE_RESULT", "APPROVAL_RESULT", "CONVERSATIONS_LIST", "CONVERSATION_OPENED", "CONVERSATION_EXTRACTED", "CONVERSATION_RENAMED", "CONVERSATION_DELETED", "STOP_TURN_RESULT", "DOM_INSPECT_RESULT", "NEW_CHAT_DONE", "UPLOAD_RESULT", "RELOAD_ACK", "COMMAND_ERROR"}:
                 if mtype == "MODELS_LIST":
+                    if msg.get("url"):
+                        conn.url = str(msg["url"])
                     if msg.get("activeModel"):
                         conn.active_model = str(msg["activeModel"])
                     if isinstance(msg.get("models"), list) and msg["models"]:
@@ -2668,6 +3490,20 @@ async def api_update_config(request: Request) -> JSONResponse:
         if section in patch and isinstance(patch[section], dict):
             cur = dict(state.config.get(section) or {})
             cur.update(patch[section])
+            if section == "context_guard":
+                if "auto_handoff_threshold_pct" in cur:
+                    try:
+                        cur["auto_handoff_threshold_pct"] = max(30, min(95, int(cur["auto_handoff_threshold_pct"])))
+                    except Exception:
+                        cur["auto_handoff_threshold_pct"] = 60
+                if "retain_recent_pct" in cur:
+                    try:
+                        cur["retain_recent_pct"] = max(0, min(40, int(cur["retain_recent_pct"])))
+                    except Exception:
+                        cur["retain_recent_pct"] = 15
+                for bkey in ("auto_handoff", "archive_old_chat", "delete_old_chat_after_handoff", "auto_resume_last_chat"):
+                    if bkey in cur:
+                        cur[bkey] = bool(cur[bkey])
             state.config[section] = cur
     if "gemini_mode" in patch and str(patch["gemini_mode"]).lower() in {"chat", "task", "keep"}:
         state.config["gemini_mode"] = str(patch["gemini_mode"]).lower()
@@ -2853,6 +3689,13 @@ async def api_switch_thinking(request: Request) -> JSONResponse:
     body = await request.json() if request.headers.get("content-length") else {}
     target = str(body.get("target") or "").strip()
     resp = await state.send_ext_request(ext, {"type": "SWITCH_THINKING", "target": target}, timeout_s=15.0)
+    if resp.get("ok") and target:
+        saved_lvl = str(resp.get("thinkingLevel") or target).strip().lower()
+        if saved_lvl:
+            ext.thinking_level = saved_lvl
+            state.config["thinking_level"] = saved_lvl
+            save_config(state.config)
+            await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
     return JSONResponse({"ok": bool(resp.get("ok")), "result": resp, "state": state.snapshot()})
 
 
@@ -2872,6 +3715,42 @@ async def api_switch_chat_mode(request: Request) -> JSONResponse:
         save_config(state.config)
         await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
     return JSONResponse({"ok": bool(resp.get("ok")), "result": resp, "state": state.snapshot()})
+
+
+@app.post("/api/permission")
+async def api_set_permission_mode(request: Request) -> JSONResponse:
+    body = await request.json()
+    mode = str(body.get("mode") or "").strip().lower()
+    if mode not in {"readonly", "ask", "auto"}:
+        raise HTTPException(status_code=400, detail="Permission mode must be 'readonly', 'ask', or 'auto'.")
+    state.config["permission_mode"] = mode
+    if mode == "readonly":
+        mcp = state.config.setdefault("mcp_prefix", {})
+        mcp["mode"] = "manual"
+    save_config(state.config)
+    ext = state.get_active_extension()
+    ext_resp: Dict[str, Any] = {"ok": True, "mode": mode}
+    if ext is not None:
+        try:
+            ext_resp = await state.send_ext_request(ext, {"type": "SET_PERMISSION_MODE", "mode": mode}, timeout_s=10.0)
+        except Exception as exc:
+            ext_resp = {"ok": False, "error": str(exc)}
+    snap = state.snapshot()
+    await state.broadcast_companion({"type": "STATE", "state": snap})
+    return JSONResponse({"ok": True, "mode": mode, "result": ext_resp, "state": snap})
+
+
+@app.post("/api/tool/approve")
+async def api_approve_tool(request: Request) -> JSONResponse:
+    ext = state.get_active_extension()
+    if not ext:
+        raise HTTPException(status_code=503, detail="Extension not connected.")
+    body = await request.json()
+    action = str(body.get("action") or "").strip().lower()
+    if action not in {"allow_once", "always_allow", "deny"}:
+        raise HTTPException(status_code=400, detail="Action must be 'allow_once', 'always_allow', or 'deny'.")
+    resp = await state.send_ext_request(ext, {"type": "RESOLVE_APPROVAL", "action": action}, timeout_s=10.0)
+    return JSONResponse({"ok": bool(resp.get("ok")), "result": resp})
 
 
 def _find_macos_browser_pids(profile_dir: str) -> List[int]:
@@ -3295,6 +4174,9 @@ Write-Output ("COUNT=" + $wins.Count + ";HIDDEN=" + $hiddenNow)
         m_hid = re.search(r"HIDDEN=(True|False)", out, re.IGNORECASE)
         count = int(m_cnt.group(1)) if m_cnt else 0
         hidden = (m_hid.group(1).lower() == "true") if m_hid else False
+        if count > 0:
+            state.browser_hidden = hidden
+            await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
         return JSONResponse({"ok": count > 0, "windows": count, "hidden": hidden, "error": "" if count > 0 else "No matching Gemini browser window found."})
     except Exception as exc:
         return JSONResponse({"ok": False, "error": str(exc)})
@@ -3373,7 +4255,7 @@ async def api_new_chat(request: Request) -> JSONResponse:
                 status_code=503,
             )
         state.session.reset()
-        state.session.pending_handoff_brief = ""
+        state.clear_pending_handoff()
     snap = state.snapshot()
     await state.broadcast_companion({"type": "STATE", "state": snap})
     return JSONResponse({"ok": bool(resp.get("ok")), "state": snap})
@@ -3509,10 +4391,11 @@ async def api_upload_media(
     if not mime:
         raise HTTPException(
             status_code=400,
-            detail="Unsupported media type. Allowed: PNG, JPEG, WebP, GIF, MP4, WebM.",
+            detail="Unsupported file type. Allowed: Images (PNG/JPG/WebP/GIF), Documents (PDF/DOCX/XLSX/PPTX/CSV/TXT/MD/JSON/Code), Video (MP4/WebM).",
         )
+    is_image = mime.startswith("image/")
     is_video = mime in _ALLOWED_INLINE_VIDEO_MIMES
-    max_bytes = _MAX_INLINE_VIDEO_BYTES if is_video else _MAX_INLINE_IMAGE_BYTES
+    max_bytes = _MAX_INLINE_IMAGE_BYTES if is_image else _MAX_INLINE_VIDEO_BYTES
     chunks: List[bytes] = []
     total_read = 0
     while True:
@@ -3521,7 +4404,7 @@ async def api_upload_media(
             break
         total_read += len(chunk)
         if total_read > max_bytes:
-            kind = "Video" if is_video else "Image"
+            kind = "Image" if is_image else ("Video" if is_video else "Document")
             raise HTTPException(
                 status_code=400,
                 detail=f"{kind} exceeds {max_bytes} byte limit.",
@@ -3551,7 +4434,7 @@ async def api_upload_media(
                             }
                         ],
                     },
-                    timeout_s=105.0 if is_video else 25.0,
+                    timeout_s=105.0 if is_video else 35.0,
                 )
                 injected = bool(resp.get("ok"))
                 inject_error = str(resp.get("error") or "")
@@ -3561,7 +4444,7 @@ async def api_upload_media(
             inject_error = "Extension not connected."
 
     path_str = rec["path"]
-    tag = "@video" if is_video else "@img"
+    tag = "@img" if is_image else ("@video" if is_video else "@attach")
     directive = f'{tag}:"{path_str}"' if " " in path_str else f"{tag}:{path_str}"
     return JSONResponse(
         {
@@ -3572,6 +4455,51 @@ async def api_upload_media(
             "img_directive": directive,
         }
     )
+
+
+@app.post("/api/media/inject")
+async def api_inject_staged_media(request: Request) -> JSONResponse:
+    body = await request.json()
+    filename = str(body.get("filename") or "")
+    target = state.media_store.resolve_safe_path(filename)
+    if not target:
+        raise HTTPException(status_code=404, detail="Staged file not found.")
+    ext = state.get_active_extension()
+    if not ext:
+        raise HTTPException(status_code=503, detail="Extension not connected.")
+    mime = _normalize_media_mime("", target.name) or "application/octet-stream"
+    raw = target.read_bytes()
+    is_video = mime in _ALLOWED_INLINE_VIDEO_MIMES
+    resp = await state.send_ext_request(
+        ext,
+        {
+            "type": "UPLOAD_ONLY",
+            "images": [
+                {
+                    "mimeType": mime,
+                    "dataBase64": base64.b64encode(raw).decode("ascii"),
+                    "filename": target.name,
+                }
+            ],
+        },
+        timeout_s=105.0 if is_video else 35.0,
+    )
+    return JSONResponse({"ok": bool(resp.get("ok")), "error": str(resp.get("error") or "")})
+
+
+@app.delete("/api/media/{filename}")
+async def api_delete_staged_media(filename: str) -> JSONResponse:
+    ok = state.media_store.delete_item(filename)
+    if ok:
+        await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+    return JSONResponse({"ok": ok})
+
+
+@app.post("/api/media/clear")
+async def api_clear_staged_media() -> JSONResponse:
+    removed = state.media_store.clear_all()
+    await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+    return JSONResponse({"ok": True, "removed": removed})
 
 
 def open_local_path(path: Path) -> Tuple[bool, str]:
@@ -3610,6 +4538,15 @@ async def api_open_media(request: Request) -> JSONResponse:
     if ok:
         return JSONResponse({"ok": True})
     return JSONResponse({"ok": False, "error": err or "Failed to open media file"})
+
+
+@app.post("/api/media/open-folder")
+async def api_open_media_folder() -> JSONResponse:
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    ok, err = open_local_path(MEDIA_DIR)
+    if ok:
+        return JSONResponse({"ok": True, "path": str(MEDIA_DIR)})
+    return JSONResponse({"ok": False, "error": err or "Failed to open media folder"})
 
 
 if __name__ == "__main__":

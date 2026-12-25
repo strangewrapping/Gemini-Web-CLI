@@ -20,6 +20,7 @@
 
   let activeTurn = null;
   let lastQuotaBannerText = '';
+  let currentPermissionMode = 'ask'; // 'readonly' | 'ask' | 'auto'
 
   function sleep(ms) {
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
@@ -159,30 +160,70 @@
     const visible = [];
     const seen = new Set();
     for (const c of cards) {
-      if (!isVisible(c)) continue;
-      // Only count as an active pending approval card if it still has visible action buttons
-      // (after Always Allow clicks it, Gemini may keep a completed/collapsed card element in DOM)
+      if (!isCssVisible(c)) continue;
+      // Only count as an active pending approval card if it still has visible enabled action buttons
+      // Use isCssVisible (not bounding rect) so hidden/background Chrome windows still detect cards!
       const btns = Array.from(c.querySelectorAll('button')).filter(function (b) {
-        return isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+        return isCssVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
       });
       if (btns.length >= 2) {
         seen.add(c);
         visible.push(c);
       }
     }
-    // React/Neon UI confirmation cards: require both primary and secondary enabled buttons in the same response container
-    // Use CSS visibility (not bounding rect) so hidden/background browser windows still detect and approve pending cards.
+    // React/Neon UI confirmation cards: find the tightest card container holding primary + secondary buttons
     const reactPrimaryBtns = rootEl.querySelectorAll('button[data-testid="confirmation-primary-button-0"]');
     for (const btn of reactPrimaryBtns) {
       if (!isCssVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
       const respScope = btn.closest('[data-test-id="model-response"], model-response') || rootEl;
-      if (!respScope || seen.has(respScope)) continue;
+      if (!respScope) continue;
       const secBtns = Array.from(respScope.querySelectorAll('button[data-testid^="confirmation-secondary-button-"]')).filter(function (b) {
         return isCssVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
       });
       if (secBtns.length >= 1) {
-        seen.add(respScope);
-        visible.push(respScope);
+        // Walk up to the tightest ancestor that contains both primary and secondary confirmation buttons
+        let cardBox = btn.parentElement;
+        while (cardBox && cardBox !== respScope && !cardBox.contains(secBtns[0])) {
+          cardBox = cardBox.parentElement;
+        }
+        // Step up one more wrapper if it still sits inside respScope and carries the confirmation header/body text
+        if (cardBox && cardBox.parentElement && cardBox.parentElement !== respScope && cardBox.parentElement.querySelectorAll('button[data-testid="confirmation-primary-button-0"]').length === 1) {
+          cardBox = cardBox.parentElement;
+        }
+        const targetCard = cardBox || respScope;
+        if (!seen.has(targetCard)) {
+          seen.add(targetCard);
+          visible.push(targetCard);
+        }
+      }
+    }
+    // Generic fallback: any visible confirmation-style button group ("Allow once" / "允许一次" + "Don't allow" / "不允许")
+    if (!visible.length) {
+      const allBtns = Array.from(rootEl.querySelectorAll('button')).filter(function (b) {
+        return isCssVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+      });
+      const allowRe = /^(?:allow\s*once|always\s*allow|允许一次|仅允许一次|仅此次允许|始终允许|总是允许)$/i;
+      const denyRe = /^(?:don'?t\s*allow|deny|decline|不允许|拒绝|不同意)$/i;
+      for (const ab of allBtns) {
+        const aLbl = normText(ab.innerText || ab.textContent || ab.getAttribute('aria-label') || '');
+        if (!allowRe.test(aLbl)) continue;
+        let box = ab.parentElement;
+        for (let depth = 0; depth < 4 && box && box !== document.body; depth++) {
+          const sibs = Array.from(box.querySelectorAll('button')).filter(function (b) {
+            return isCssVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+          });
+          const hasDeny = sibs.some(function (b) {
+            return denyRe.test(normText(b.innerText || b.textContent || b.getAttribute('aria-label') || ''));
+          });
+          if (hasDeny) {
+            if (!seen.has(box)) {
+              seen.add(box);
+              visible.push(box);
+            }
+            break;
+          }
+          box = box.parentElement;
+        }
       }
     }
     return visible;
@@ -195,9 +236,194 @@
     return secondary;
   }
 
+  function extractToolCardInfo(cardEl) {
+    if (!cardEl) return { appName: 'Local Shell Mcp', toolName: 'MCP Tool', detail: '' };
+    const clone = cardEl.cloneNode(true);
+    if (clone.querySelectorAll) {
+      clone.querySelectorAll('button, mat-icon, svg').forEach(function (n) { n.remove(); });
+    }
+    const rawLines = String(clone.innerText || clone.textContent || '')
+      .split(/\r?\n/)
+      .map(function (s) { return normText(s); })
+      .filter(Boolean);
+
+    let appName = 'Local Shell Mcp';
+    let toolName = '';
+    const detailLines = [];
+    for (const ln of rawLines) {
+      if (/^(?:选择允许\s*Gemini|Choose to allow Gemini|查看权限|View permissions|Always allow|Allow once|Don'?t allow|始终允许|允许一次|不允许)/i.test(ln)) {
+        continue;
+      }
+      const mZh = ln.match(/使用[“"']([^”"']+)[”"']/);
+      const mEn = ln.match(/use\s+[“"']?([^”"'?\n]{2,60})[”"']?\??/i);
+      if (mZh && !toolName) {
+        toolName = normText(mZh[1]);
+        continue;
+      }
+      if (mEn && !toolName) {
+        toolName = normText(mEn[1]);
+        continue;
+      }
+      if (/^local\s*shell\s*mcp$/i.test(ln)) {
+        appName = ln;
+        continue;
+      }
+      detailLines.push(ln);
+    }
+
+    const codeNodes = cardEl.querySelectorAll('pre, code, [data-testid*="confirmation-body"], .tool-call-args');
+    for (const cn of codeNodes) {
+      const ct = normText(cn.innerText || cn.textContent || '');
+      if (ct && detailLines.indexOf(ct) === -1) detailLines.push(ct);
+    }
+
+    if (!toolName) {
+      toolName = detailLines.length ? detailLines[0].slice(0, 48) : 'MCP Tool';
+    }
+    const detail = normText(detailLines.join(' · ')).slice(0, 140);
+    return { appName: appName, toolName: toolName, detail: detail };
+  }
+
+  function hasCardConfirmButtons(el) {
+    if (!el || !el.querySelectorAll) return false;
+    if (el.querySelector('button[data-testid="confirmation-primary-button-0"]:not([disabled])')) return true;
+    const btns = Array.from(el.querySelectorAll('button, [role="button"]')).filter(function (b) {
+      return isCssVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+    });
+    const confirmRe = /^(?:allow\s*once|always\s*allow|allow|don'?t\s*allow|deny|decline|允许一次|仅允许一次|仅此次允许|始终允许|总是允许|永久允许|不允许|拒绝|不同意)$/i;
+    let hits = 0;
+    for (const b of btns) {
+      const lbl = normText(b.innerText || b.textContent || b.getAttribute('aria-label') || '');
+      if (lbl && confirmRe.test(lbl)) hits++;
+    }
+    return hits >= 1;
+  }
+
+  function isCardPendingApproval(cardEl, activeCards) {
+    if (!cardEl) return false;
+    for (let i = 0; i < activeCards.length; i++) {
+      const ac = activeCards[i];
+      if (ac === cardEl || (cardEl.contains && cardEl.contains(ac)) || (ac.contains && ac.contains(cardEl))) {
+        return true;
+      }
+    }
+    return hasCardConfirmButtons(cardEl);
+  }
+
+  function resolveConfirmationCard(action) {
+    const act = String(action || '').toLowerCase();
+    const cards = getVisibleConfirmationCards(document);
+    const scope = cards.length ? cards[cards.length - 1] : document;
+    const patterns = {
+      allow_once: /^(?:allow\s*once|allow|允许一次|仅允许一次|仅此次允许|允许)$/i,
+      always_allow: /^(?:always\s*allow|始终允许|总是允许|永久允许)$/i,
+      deny: /^(?:don'?t\s*allow|deny|decline|cancel|不允许|拒绝|不同意|取消)$/i
+    };
+    const re = patterns[act];
+    if (!re) return { ok: false, error: 'Invalid approval action: ' + act };
+    const btns = scope.querySelectorAll('button, [role="button"]');
+    for (const b of btns) {
+      if (!isCssVisible(b) || b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+      const lbl = normText(b.innerText || b.textContent || b.getAttribute('aria-label') || '');
+      if (lbl && re.test(lbl)) {
+        dispatchRealClick(b);
+        return { ok: true, action: act, clickedLabel: lbl };
+      }
+    }
+    return { ok: false, error: 'No matching confirmation button visible on page.' };
+  }
+
   function countExistingUserTurns() {
     const userTurns = document.querySelectorAll('user-query, .user-query-container, [data-test-id="user-query"]');
     return userTurns.length;
+  }
+
+  function estimateDomContext() {
+    const userNodes = document.querySelectorAll('user-query, .user-query-container, [data-test-id="user-query"]');
+    const respNodes = getResponseContainers();
+    let inChars = 0;
+    let outChars = 0;
+    for (const u of userNodes) {
+      inChars += String(u.innerText || u.textContent || '').trim().length;
+    }
+    for (const r of respNodes) {
+      outChars += String(r.innerText || r.textContent || '').trim().length;
+    }
+    const toolCards = document.querySelectorAll('tool-call-card, remy-confirmation-card-v2').length;
+    const turns = Math.max(userNodes.length, respNodes.length);
+    const estInTokens = inChars > 0 ? Math.max(1, Math.round(inChars / 2.2)) : (turns > 0 ? turns * 200 : 0);
+    const estOutTokens = outChars > 0 ? Math.max(1, Math.round(outChars / 2.2)) : (turns > 0 ? turns * 600 : 0);
+    return {
+      turns: turns,
+      userTurns: userNodes.length,
+      toolCards: toolCards,
+      estInTokens: estInTokens,
+      estOutTokens: estOutTokens
+    };
+  }
+
+  function extractConversationTranscript() {
+    const userNodes = Array.from(document.querySelectorAll('user-query, .user-query-container, [data-test-id="user-query"]'))
+      .filter(function (el, idx, arr) {
+        return !arr.some(function (other) { return other !== el && other.contains(el); });
+      });
+    const respNodes = getResponseContainers()
+      .filter(function (el, idx, arr) {
+        return !arr.some(function (other) { return other !== el && other.contains(el); });
+      });
+
+    const tagged = [];
+    for (const u of userNodes) tagged.push({ role: 'user', el: u });
+    for (const r of respNodes) tagged.push({ role: 'assistant', el: r });
+    tagged.sort(function (a, b) {
+      if (a.el === b.el) return 0;
+      const pos = a.el.compareDocumentPosition(b.el);
+      return (pos & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1;
+    });
+
+    const messages = [];
+    let totalChars = 0;
+    for (const item of tagged) {
+      let text = '';
+      if (item.role === 'user') {
+        const clone = item.el.cloneNode(true);
+        if (clone.querySelectorAll) {
+          clone.querySelectorAll('button, mat-icon, svg, .cdk-visually-hidden, .visually-hidden, .sr-only').forEach(function (n) { n.remove(); });
+        }
+        text = String(clone.innerText || clone.textContent || '').trim();
+        text = text.replace(/^(?:你说|You\s+said)\s*[:：]?\s*/i, '').trim();
+      } else {
+        text = extractResponseMarkdown(item.el);
+        if (!text) {
+          text = normText(item.el.innerText || item.el.textContent || '');
+        }
+        text = text.replace(/^(?:Gemini\s*说|Gemini\s+said)\s*[:：]?\s*/i, '').trim();
+      }
+      if (!text) continue;
+      totalChars += text.length;
+      messages.push({ role: item.role, text: text, chars: text.length });
+    }
+
+    let title = '';
+    const titleEl = document.querySelector(
+      '.conversation-title, [data-test-id="conversation-title"], a.selected[href*="/app/"], .conversation.selected'
+    );
+    if (titleEl) {
+      title = normText(titleEl.textContent || '');
+    }
+    if (!title && document.title) {
+      title = normText(document.title.replace(/\s*[-|–]\s*Google\s*Gemini\s*$/i, ''));
+    }
+
+    return {
+      ok: true,
+      url: location.href,
+      conversationId: extractConversationIdFromUrl(location.href),
+      title: title,
+      messages: messages,
+      totalChars: totalChars,
+      contextStats: estimateDomContext()
+    };
   }
 
   function hasActiveToolOrThinkingSpinner(container) {
@@ -434,16 +660,34 @@
     return items;
   }
 
-  function filterModelMenuItems(items) {
+  function isThinkingTriggerLabel(label) {
+    return /^(?:thinking\s*level\b|思考等级|思考深度|思考级别)/i.test(String(label || '').trim());
+  }
+
+  function filterModelMenuItems(items, keepThinkingTrigger) {
     return items.filter(function (it) {
       const l = it.label.trim();
       if (/^(full table|list view|close|dismiss|upgrade|unlock\b|learn more)/i.test(l)) return false;
+      if (!keepThinkingTrigger && isThinkingTriggerLabel(l)) return false;
       if (/^\d{1,3}\s*—\s*[A-Z][a-z]?$/i.test(l)) return false;
       return true;
     });
   }
 
-  async function openModelPickerMenu(btn) {
+  function normalizeThinkingKey(raw) {
+    const s = normText(raw);
+    if (!s) return '';
+    const head = normText(s.split('—')[0]).toLowerCase();
+    if (/^(low|低)$/.test(head)) return 'low';
+    if (/^(medium|med|中)$/.test(head)) return 'medium';
+    if (/^(high|高)$/.test(head)) return 'high';
+    if (/^(max|最高)$/.test(head)) return 'max';
+    if (/^(minimal|min|极简)$/.test(head)) return 'minimal';
+    if (/^(auto|自动)$/.test(head)) return 'auto';
+    return s;
+  }
+
+  async function openModelPickerMenu(btn, keepThinkingTrigger) {
     // Ensure no stale overlay from an earlier call is still open and intercepting clicks
     await closeVisibleMenus();
     const before = new Set(document.querySelectorAll('button, [role="menuitem"], [role="menuitemradio"], [role="option"]'));
@@ -478,7 +722,7 @@
       if (afterList.length) rawItems = afterList;
     }
 
-    return filterModelMenuItems(rawItems);
+    return filterModelMenuItems(rawItems, !!keepThinkingTrigger);
   }
 
   /* --------------------------------------------------- Chat / Task Mode */
@@ -793,15 +1037,20 @@
       return { ok: false, switched: false, thinkingLevel: '', levels: [], error: 'Model picker button not found.' };
     }
 
-    let items = await openModelPickerMenu(btn);
-    // If a "Thinking level" submenu trigger exists inside the model menu, click it to reveal Low/Medium/High choices
+    let items = await openModelPickerMenu(btn, true);
+    // If a "Thinking level" submenu trigger exists inside the model menu, hover + click it to reveal Low/Medium/High choices
     const tlTrigger = items.find(function (it) {
       return /thinking\s*level|思考深度|思考等级|思考级别/i.test(it.label + ' ' + it.description);
     });
     if (tlTrigger) {
       const before2 = new Set(document.querySelectorAll('button, [role="menuitem"], [role="menuitemradio"], [role="option"]'));
+      try {
+        tlTrigger.el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+        tlTrigger.el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        tlTrigger.el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      } catch (e) {}
       dispatchRealClick(tlTrigger.el);
-      await sleep(450);
+      await sleep(500);
       const subItems = collectVisibleMenuItems(before2);
       if (subItems.length) items = subItems;
     }
@@ -811,19 +1060,23 @@
       const text = it.label + ' ' + it.description;
       return /\b(minimal|low|medium|high|max|auto)\b|(极简|低|中|高|最高|自动)/i.test(text) &&
         !/thinking\s*level|思考深度|思考等级|思考级别/i.test(it.label) &&
-        !/everyday\s*help|deeper\s*analysis|code\s*&\s*complex/i.test(text);
+        !/everyday\s*help|deeper\s*analysis|code\s*&\s*complex|日常帮助|更深入的分析|代码和复杂工作/i.test(text);
     });
     const names = levelItems.map(function (it) { return it.label; });
 
     if (!levelItems.length) {
       await closeVisibleMenus();
+      const curMode = getActiveChatMode();
+      const modeHint = curMode === 'Task'
+        ? '当前处于 Task（任务）模式，Gemini 网页端不开放思考等级；切回 Chat（对话）模式即可选低/中/高。'
+        : '当前 Gemini 网页模式/模型未开放思考等级菜单（Task 模式不支持思考等级，请先切到 Chat 对话模式）。';
       return {
         ok: !target,
         switched: false,
         activeModel: getActiveModelLabel(),
         thinkingLevel: getActiveThinkingLevel(),
         levels: [],
-        error: 'Current Gemini Web model does not expose a separate Thinking Level menu.'
+        error: modeHint
       };
     }
 
@@ -849,12 +1102,20 @@
     };
     const aliases = aliasMap[tl] || [tl];
 
+    // Match ONLY against the title prefix before "—" first so "高" NEVER falsely matches "低 — 快速、高效"!
+    function getLevelHead(it) {
+      return normText(String(it.label || '').split('—')[0]).toLowerCase();
+    }
+
     let best = levelItems.find(function (it) {
-      const l = it.label.toLowerCase();
-      return aliases.some(function (a) { return l === a; });
+      const head = getLevelHead(it);
+      return aliases.some(function (a) { return head === a; });
     }) || levelItems.find(function (it) {
-      const l = (it.label + ' ' + it.description).toLowerCase();
-      return aliases.some(function (a) { return l.indexOf(a) !== -1; });
+      const head = getLevelHead(it);
+      return aliases.some(function (a) { return head.startsWith(a); });
+    }) || levelItems.find(function (it) {
+      const l = normText(it.label).toLowerCase();
+      return aliases.some(function (a) { return l === a; });
     });
 
     if (!best) {
@@ -863,7 +1124,7 @@
         ok: false,
         switched: false,
         activeModel: getActiveModelLabel(),
-        thinkingLevel: getActiveThinkingLevel(),
+        thinkingLevel: normalizeThinkingKey(getActiveThinkingLevel()),
         levels: names,
         error: 'No thinking level matching "' + target + '". Available: ' + names.join(', ')
       };
@@ -872,11 +1133,12 @@
     dispatchRealClick(best.el);
     await sleep(550);
     await closeVisibleMenus();
+    const canonicalLevel = normalizeThinkingKey(best.label) || normalizeThinkingKey(getActiveThinkingLevel()) || best.label;
     return {
       ok: true,
       switched: true,
       activeModel: getActiveModelLabel(),
-      thinkingLevel: getActiveThinkingLevel() || best.label,
+      thinkingLevel: canonicalLevel,
       levels: names
     };
   }
@@ -1128,11 +1390,14 @@
     const hasVideo = images.some(function (im) {
       return String((im && im.mimeType) || '').toLowerCase().startsWith('video/');
     });
+    const hasNonImage = images.some(function (im) {
+      return !String((im && im.mimeType) || '').toLowerCase().startsWith('image/');
+    });
     sendBridgeEvent({
       type: 'TURN_STAGE',
       turnId: turnId,
       stage: 'uploading',
-      detail: 'Attaching ' + images.length + (hasVideo ? ' media file(s)...' : ' image(s)...')
+      detail: 'Attaching ' + images.length + (hasNonImage ? ' file(s)...' : ' image(s)...')
     });
 
     const beforeCount = countAttachmentPreviews(editor);
@@ -1209,8 +1474,8 @@
     }
 
     let appeared = false;
-    if (hasVideo) {
-      // Videos (.mp4/.webm) are typically ignored by paste handlers; prefer file input, then drop, then paste.
+    if (hasNonImage) {
+      // Videos and documents (PDF/DOCX/TXT/etc.) are typically ignored by paste handlers; prefer file input, then drop, then paste.
       appeared = await tryFileInput();
       if (!appeared && !(turnState && turnState.cancelled)) appeared = await tryDrop();
       if (!appeared && !(turnState && turnState.cancelled)) appeared = await tryPaste();
@@ -1224,19 +1489,19 @@
       return false;
     }
 
-    // Wait for previews to settle and upload spinners to finish (videos need more time to upload/process)
+    // Wait for previews to settle and upload spinners to finish
     const targetCount = beforeCount + images.length;
-    const uploadDeadline = Date.now() + (hasVideo ? 75000 : 25000);
-    await sleep(hasVideo ? 1200 : 400);
+    const uploadDeadline = Date.now() + (hasVideo ? 75000 : 30000);
+    await sleep(hasVideo ? 1200 : 500);
     while (Date.now() < uploadDeadline) {
       if (turnState && turnState.cancelled) return false;
       const curCount = countAttachmentPreviews(editor);
-      if (!hasUploadSpinner(editor) && (curCount >= targetCount || (hasVideo && hasFilenameInComposer(editor, images)))) {
+      if (!hasUploadSpinner(editor) && (curCount >= targetCount || (hasNonImage && hasFilenameInComposer(editor, images)))) {
         // Brief stability check in case spinner appears right after preview mounts
-        await sleep(hasVideo ? 600 : 300);
+        await sleep(hasVideo ? 600 : 350);
         if (turnState && turnState.cancelled) return false;
         const settledCount = countAttachmentPreviews(editor);
-        if (!hasUploadSpinner(editor) && (settledCount >= targetCount || (hasVideo && hasFilenameInComposer(editor, images)))) {
+        if (!hasUploadSpinner(editor) && (settledCount >= targetCount || (hasNonImage && hasFilenameInComposer(editor, images)))) {
           return true;
         }
       }
@@ -1257,7 +1522,11 @@
     if (el.getAttribute('aria-hidden') === 'true') return true;
     if (el.getAttribute('role') === 'toolbar' || el.getAttribute('data-testid') === 'chat-response-action-bar') return true;
     const cls = String(el.className || '');
-    if (/(copy-button|feedback|action-bar|response-footer|tts-button|visually-hidden|cdk-visually-hidden|sr-only|thoughts-header|code-block-decoration)/i.test(cls)) {
+    if (/(copy-button|feedback|action-bar|response-footer|table-footer|export-sheets|tts-button|visually-hidden|cdk-visually-hidden|sr-only|thoughts-header|code-block-decoration)/i.test(cls)) {
+      return true;
+    }
+    const testId = String(el.getAttribute('data-test-id') || el.getAttribute('data-testid') || '');
+    if (/(export-to-sheets|copy-table|table-footer)/i.test(testId)) {
       return true;
     }
     return false;
@@ -1391,10 +1660,14 @@
   function autoExpandThoughtsIfCollapsed(container, expandedSet) {
     if (!container) return;
     const toggleBtns = container.querySelectorAll(
-      'model-thoughts button[aria-expanded="false"], thought-chip button[aria-expanded="false"], button.thoughts-header-button[aria-expanded="false"], [data-test-id*="thought"] button[aria-expanded="false"], [class*="thought"] button[aria-expanded="false"], [class*="trajectory"] button[aria-expanded="false"], [class*="reasoning"] button[aria-expanded="false"]'
+      'model-thoughts button[aria-expanded="false"], thought-chip button[aria-expanded="false"], button.thoughts-header-button[aria-expanded="false"], [data-test-id*="thought"] button[aria-expanded="false"], [class*="thought"] button[aria-expanded="false"], [class*="trajectory"] button[aria-expanded="false"], [class*="reasoning"] button[aria-expanded="false"], model-thoughts button, thought-chip button'
     );
     for (const btn of toggleBtns) {
       if (expandedSet.has(btn) || !isVisible(btn)) continue;
+      const ariaExp = btn.getAttribute('aria-expanded');
+      const txt = normText(btn.textContent || btn.getAttribute('aria-label') || '');
+      const wantsExpand = ariaExp === 'false' || /^(?:show\s*thinking|显示思考过程|显示思路|展开思考)/i.test(txt);
+      if (!wantsExpand) continue;
       expandedSet.add(btn);
       dispatchRealClick(btn);
     }
@@ -2565,16 +2838,24 @@
       let lastChangeAt = Date.now();
       let seenActivity = false;
       let lastStage = 'sending';
+      let lastStageDetail = '';
+      if (payload.permissionMode && /^(readonly|ask|auto)$/i.test(String(payload.permissionMode))) {
+        currentPermissionMode = String(payload.permissionMode).toLowerCase();
+      }
       const seenToolCards = new WeakSet();
+      const reportedCards = new Map();
       const expandedThoughtBtns = new WeakSet();
       const clickedConfirmCounts = new WeakMap();
       let lastConfirmClickAt = 0;
       let toolCardCount = 0;
+      let toolSeq = 0;
 
       const emitStage = function (stage, detail) {
-        if (stage === lastStage && !detail) return;
+        const d = detail || '';
+        if (stage === lastStage && d === lastStageDetail) return;
         lastStage = stage;
-        sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: stage, detail: detail || '' });
+        lastStageDetail = d;
+        sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: stage, detail: d });
       };
 
       await new Promise(function (resolve, reject) {
@@ -2627,9 +2908,12 @@
             }
           }
 
-          // Count confirmation / tool cards observed during this turn
+          // Count confirmation / tool cards observed during this turn (deduplicate button inside parent card)
           const confCards = document.querySelectorAll('remy-confirmation-card-v2, tool-call-card, button[data-testid="confirmation-primary-button-0"]');
-          for (const c of confCards) {
+          for (const rawCard of confCards) {
+            const c = (rawCard.matches && rawCard.matches('button'))
+              ? (rawCard.closest('remy-confirmation-card-v2, tool-call-card') || rawCard)
+              : rawCard;
             if (!seenToolCards.has(c) && (!targetResp || targetResp.contains(c) || isVisible(c))) {
               seenToolCards.add(c);
               toolCardCount++;
@@ -2637,21 +2921,102 @@
           }
 
           const stopVisible = isStopButtonVisible();
-          const activeCards = getVisibleConfirmationCards(targetResp || document);
-          // Auto-expand collapsed React confirmation disclosures and auto-approve verified "Always allow"
+          // Always search both targetResp AND document (confirmation cards may mount in overlays/siblings)
+          let activeCards = getVisibleConfirmationCards(targetResp || document);
+          if (!activeCards.length && targetResp) {
+            activeCards = getVisibleConfirmationCards(document);
+          }
+          if (activeCards.length > 0) {
+            // Keep post-confirmation grace window active even when the user or AAEngine clicks the card
+            lastConfirmClickAt = Date.now();
+            lastChangeAt = Date.now();
+          }
+          // Auto-expand collapsed React confirmation disclosures so we can read exact tool arguments
           if (targetResp) {
-            const discBtn = targetResp.querySelector('button[data-testid="confirmation-body-disclosure"][aria-expanded="false"]');
-            if (discBtn && isCssVisible(discBtn) && !discBtn.disabled && !expandedThoughtBtns.has(discBtn)) {
-              expandedThoughtBtns.add(discBtn);
-              dispatchRealClick(discBtn);
+            const discBtns = targetResp.querySelectorAll('button[data-testid="confirmation-body-disclosure"][aria-expanded="false"]');
+            for (const discBtn of discBtns) {
+              if (isCssVisible(discBtn) && !discBtn.disabled && !expandedThoughtBtns.has(discBtn)) {
+                expandedThoughtBtns.add(discBtn);
+                dispatchRealClick(discBtn);
+              }
             }
           }
-          if (targetResp && activeCards.length > 0) {
+
+          // Track & emit granular per-tool TOOL_EVENT updates (including React/Neon confirmation cards!)
+          const toolCardNodes = targetResp
+            ? Array.from(targetResp.querySelectorAll('remy-confirmation-card-v2, tool-call-card'))
+            : [];
+          // CRITICAL: Include activeCards (React/Neon confirmation containers or portal cards outside targetResp!)
+          for (const ac of activeCards) {
+            if (!toolCardNodes.some(function (n) { return n === ac || (n.contains && n.contains(ac)) || (ac.contains && ac.contains(n)); })) {
+              toolCardNodes.push(ac);
+            }
+          }
+          const currentCardSet = new Set(toolCardNodes);
+
+          for (const cardEl of toolCardNodes) {
+            const info = extractToolCardInfo(cardEl);
+            const isPendingConfirm = isCardPendingApproval(cardEl, activeCards);
+            const rawCardText = normText(cardEl.innerText || cardEl.textContent || '');
+            const looksDone = !isPendingConfirm && /(?:已完成|completed|finished|done)/i.test(rawCardText);
+            let nextStatus = looksDone ? 'done' : 'running';
+            if (isPendingConfirm) {
+              if (currentPermissionMode === 'ask') nextStatus = 'pending_approval';
+              else if (currentPermissionMode === 'readonly') nextStatus = 'blocked_readonly';
+              else nextStatus = 'running';
+            }
+            const prevRec = reportedCards.get(cardEl);
+            if (!prevRec) {
+              toolSeq += 1;
+              const rec = { id: 'tool_' + toolSeq, status: nextStatus, toolName: info.toolName, detail: info.detail, appName: info.appName };
+              reportedCards.set(cardEl, rec);
+              sendBridgeEvent({
+                type: 'TOOL_EVENT',
+                turnId: turnId,
+                toolId: rec.id,
+                appName: rec.appName,
+                toolName: rec.toolName,
+                detail: rec.detail,
+                status: rec.status
+              });
+            } else if (prevRec.status !== nextStatus || (info.detail && info.detail.length > prevRec.detail.length + 4)) {
+              prevRec.status = nextStatus;
+              if (info.toolName && info.toolName !== 'MCP Tool') prevRec.toolName = info.toolName;
+              if (info.detail) prevRec.detail = info.detail;
+              sendBridgeEvent({
+                type: 'TOOL_EVENT',
+                turnId: turnId,
+                toolId: prevRec.id,
+                appName: prevRec.appName,
+                toolName: prevRec.toolName,
+                detail: prevRec.detail,
+                status: prevRec.status
+              });
+            }
+          }
+
+          // Mark previously active cards as done if they disappeared from DOM while turn continues
+          reportedCards.forEach(function (rec, cardEl) {
+            if (rec.status !== 'done' && (!cardEl.isConnected || (!currentCardSet.has(cardEl) && activeCards.length === 0))) {
+              rec.status = 'done';
+              sendBridgeEvent({
+                type: 'TOOL_EVENT',
+                turnId: turnId,
+                toolId: rec.id,
+                appName: rec.appName,
+                toolName: rec.toolName,
+                detail: rec.detail,
+                status: 'done'
+              });
+            }
+          });
+
+          // ONLY auto-click "Always allow" when permission mode is strictly 'auto'!
+          if (currentPermissionMode === 'auto' && targetResp && activeCards.length > 0) {
             const pBtns = targetResp.querySelectorAll('button[data-testid="confirmation-primary-button-0"]');
             for (const pb of pBtns) {
               if (!isCssVisible(pb) || pb.disabled || pb.getAttribute('aria-disabled') === 'true') continue;
               const prevInfo = clickedConfirmCounts.get(pb) || { count: 0, lastAt: 0 };
-              // Allow up to 2 attempts (initial + 1 retry after 3.5s if offscreen React ignored first synthetic click)
               if (prevInfo.count >= 2 || (prevInfo.count >= 1 && Date.now() - prevInfo.lastAt < 3500)) continue;
               const label = normText(pb.innerText || pb.textContent || pb.getAttribute('aria-label') || '');
               if (/^(always allow|始终允许|总是允许|永久允许)$/i.test(label)) {
@@ -2771,7 +3136,13 @@
           const idleMs = Date.now() - lastChangeAt;
           const elapsed = Date.now() - startedAt;
           const sinceConfirmMs = lastConfirmClickAt ? (Date.now() - lastConfirmClickAt) : 999999;
-          const isConfirmPromptOnly = !!(lastText && lastText.length < 360 && /let gemini use\s+\*\*/i.test(lastText));
+          const isConfirmPromptOnly = !!(
+            lastText &&
+            lastText.length < 480 &&
+            (/let gemini use\s+\*\*/i.test(lastText) ||
+              /要允许\s*gemini\s*使用/i.test(lastText) ||
+              /^\s*思考完毕[\s\S]*?(?:gemini\s*(?:说|said)|已完成)\s*[:：]?\s*$/i.test(lastText))
+          );
           const hasResponseContent = !!((lastText && !isConfirmPromptOnly) || (targetResp && targetResp.querySelector('img')));
 
           if (
@@ -2829,7 +3200,8 @@
               if (
                 fallbackTxt &&
                 !/^gemini\s*(?:说|said)\s*[:：]?$/i.test(fallbackTxt) &&
-                !/let gemini use\s+/i.test(fallbackTxt)
+                !/let gemini use\s+/i.test(fallbackTxt) &&
+                !/要允许\s*gemini\s*使用/i.test(fallbackTxt)
               ) {
                 finish(null, fallbackTxt);
               }
@@ -2908,6 +3280,7 @@
     if (msg.type === 'BRIDGE_DOM_STATUS') {
       const edReady = !!findEditor();
       const health = detectPageHealthIssues(edReady);
+      const ctxStats = estimateDomContext();
       sendResponse({
         ok: true,
         url: location.href,
@@ -2918,7 +3291,8 @@
         activeModel: getActiveModelLabel(),
         thinkingLevel: getActiveThinkingLevel(),
         chatMode: getActiveChatMode(),
-        userTurns: countExistingUserTurns()
+        userTurns: ctxStats.turns,
+        contextStats: ctxStats
       });
       return true;
     }
@@ -2935,6 +3309,21 @@
         .then(function (r) { sendResponse(r); })
         .catch(function (e) { sendResponse({ ok: false, error: String(e && e.message || e) }); });
       return true;
+    }
+
+    if (msg.type === 'BRIDGE_SET_PERMISSION_MODE') {
+      const m = String((msg.payload && msg.payload.mode) || 'ask').toLowerCase();
+      if (/^(readonly|ask|auto)$/.test(m)) {
+        currentPermissionMode = m;
+      }
+      sendResponse({ ok: true, mode: currentPermissionMode });
+      return false;
+    }
+
+    if (msg.type === 'BRIDGE_RESOLVE_APPROVAL') {
+      const act = String((msg.payload && msg.payload.action) || '');
+      sendResponse(resolveConfirmationCard(act));
+      return false;
     }
 
     if (msg.type === 'BRIDGE_INSPECT_DOM') {
@@ -2989,6 +3378,15 @@
         }
       })();
       return true;
+    }
+
+    if (msg.type === 'BRIDGE_EXTRACT_CONVERSATION') {
+      try {
+        sendResponse(extractConversationTranscript());
+      } catch (e) {
+        sendResponse({ ok: false, messages: [], error: String(e && e.message || e) });
+      }
+      return false;
     }
 
     if (msg.type === 'BRIDGE_LIST_CONVERSATIONS') {

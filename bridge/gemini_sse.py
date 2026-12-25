@@ -13,9 +13,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from bridge.features.context_inject import LOCAL_CONTEXT_SEPARATOR
 from bridge.media_store import (
+    ALLOWED_DOC_MIMES,
     ALLOWED_VIDEO_MIMES,
     EXT_TO_MIME,
     MAX_INLINE_IMAGE_BYTES,
+    MAX_LOCAL_DOC_BYTES,
     MAX_LOCAL_VIDEO_BYTES,
     MAX_TURN_MEDIA_COUNT,
     MAX_TURN_TOTAL_MEDIA_BYTES,
@@ -26,7 +28,8 @@ from bridge.media_store import (
 
 SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 SUPPORTED_VIDEO_EXTS = {".mp4", ".webm"}
-SUPPORTED_MEDIA_EXTS = SUPPORTED_IMAGE_EXTS | SUPPORTED_VIDEO_EXTS
+SUPPORTED_DOC_EXTS = set(EXT_TO_MIME.keys()) - SUPPORTED_IMAGE_EXTS - SUPPORTED_VIDEO_EXTS
+SUPPORTED_MEDIA_EXTS = SUPPORTED_IMAGE_EXTS | SUPPORTED_VIDEO_EXTS | SUPPORTED_DOC_EXTS
 _EXPLICIT_MIME_BY_EXT = EXT_TO_MIME
 
 # Model aliases exposed on GET /v1beta/models so agy --model <alias> always resolves cleanly
@@ -87,7 +90,7 @@ DEFAULT_MODELS: List[Dict[str, Any]] = [
     },
 ]
 
-_MEDIA_DIRECTIVE_RE = re.compile(r'@(img|video|media):(?:"([^"]+)"|\'([^\']+)\'|((?:\\.|[^\s\\])+))')
+_MEDIA_DIRECTIVE_RE = re.compile(r'@(img|video|media|attach|doc):(?:"([^"]+)"|\'([^\']+)\'|((?:\\.|[^\s\\])+))')
 _IMG_DIRECTIVE_RE = _MEDIA_DIRECTIVE_RE
 _POSIX_SHELL_UNESCAPE_RE = re.compile(r'\\([ \t\'"()\[\]&;<>|*?$`!])')
 _CJK_RE = re.compile(r"[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
@@ -156,7 +159,7 @@ def parse_img_directives(
         raw_path = (quoted or unquoted or "").strip()
         if not raw_path:
             return ""
-        label = "Video" if tag == "video" else ("Media" if tag == "media" else "Image")
+        label = "Video" if tag == "video" else ("File" if tag in {"media", "attach", "doc"} else "Image")
         if existing_count + len(images) >= MAX_TURN_MEDIA_COUNT:
             errors.append(f"Too many media attachments (max {MAX_TURN_MEDIA_COUNT} per turn): `{raw_path}`")
             return ""
@@ -178,10 +181,10 @@ def parse_img_directives(
         allowed_exts = (
             SUPPORTED_VIDEO_EXTS
             if tag == "video"
-            else (SUPPORTED_MEDIA_EXTS if tag == "media" else SUPPORTED_IMAGE_EXTS)
+            else (SUPPORTED_MEDIA_EXTS if tag in {"media", "attach", "doc"} else SUPPORTED_IMAGE_EXTS)
         )
         if ext not in allowed_exts:
-            kind = "video" if tag == "video" else ("media" if tag == "media" else "image")
+            kind = "video" if tag == "video" else ("file" if tag in {"media", "attach", "doc"} else "image")
             errors.append(f"Unsupported {kind} type `{ext}`: `{raw_path}`")
             return ""
         try:
@@ -190,10 +193,15 @@ def parse_img_directives(
                 errors.append(f"{label} file is empty: `{raw_path}`")
                 return ""
             is_video = ext in SUPPORTED_VIDEO_EXTS
-            max_file_bytes = MAX_LOCAL_VIDEO_BYTES if is_video else MAX_INLINE_IMAGE_BYTES
+            is_doc = ext in SUPPORTED_DOC_EXTS
+            max_file_bytes = (
+                MAX_LOCAL_VIDEO_BYTES
+                if is_video
+                else (MAX_LOCAL_DOC_BYTES if is_doc else MAX_INLINE_IMAGE_BYTES)
+            )
             if file_size > max_file_bytes:
                 max_mb = max_file_bytes // (1024 * 1024)
-                kind_label = "Video" if is_video else "Image"
+                kind_label = "Video" if is_video else ("Document" if is_doc else "Image")
                 errors.append(
                     f"{kind_label} too large ({file_size / (1024 * 1024):.1f} MB > {max_mb} MB limit): `{raw_path}`"
                 )
@@ -477,12 +485,18 @@ def parse_slash_directive(text: str) -> SlashDirective:
 
     if cmd == "search":
         cmd = "web"
-    elif cmd == "thinking":
+    elif cmd in {"thinking", "effort"}:
         cmd = "think"
     elif cmd in {"chats", "resume"}:
         cmd = "history"
+    elif cmd == "compact":
+        cmd = "handoff"
+    elif cmd == "cost":
+        cmd = "usage"
+    elif cmd == "doctor":
+        cmd = "status"
 
-    if cmd in {"status", "model", "think", "mode", "usage", "history", "new", "handoff", "raw", "web", "mcp"}:
+    if cmd in {"status", "model", "think", "mode", "usage", "history", "new", "handoff", "context", "raw", "web", "mcp"}:
         return SlashDirective(command=cmd, arg=arg)
 
     return SlashDirective(command=None, arg=stripped)

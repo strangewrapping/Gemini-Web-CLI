@@ -17,6 +17,27 @@ MIME_TO_EXT = {
     "image/gif": ".gif",
     "video/mp4": ".mp4",
     "video/webm": ".webm",
+    "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "application/vnd.ms-powerpoint": ".ppt",
+    "text/csv": ".csv",
+    "text/plain": ".txt",
+    "text/markdown": ".md",
+    "application/json": ".json",
+    "application/x-yaml": ".yaml",
+    "text/yaml": ".yaml",
+    "application/xml": ".xml",
+    "text/xml": ".xml",
+    "text/html": ".html",
+    "text/css": ".css",
+    "application/javascript": ".js",
+    "text/javascript": ".js",
+    "text/x-python": ".py",
+    "application/rtf": ".rtf",
 }
 EXT_TO_MIME = {
     ".png": "image/png",
@@ -26,29 +47,102 @@ EXT_TO_MIME = {
     ".gif": "image/gif",
     ".mp4": "video/mp4",
     ".webm": "video/webm",
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".csv": "text/csv",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".json": "application/json",
+    ".yaml": "text/yaml",
+    ".yml": "text/yaml",
+    ".xml": "application/xml",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".css": "text/css",
+    ".js": "text/javascript",
+    ".ts": "text/plain",
+    ".tsx": "text/plain",
+    ".jsx": "text/plain",
+    ".py": "text/x-python",
+    ".java": "text/plain",
+    ".c": "text/plain",
+    ".cpp": "text/plain",
+    ".h": "text/plain",
+    ".go": "text/plain",
+    ".rs": "text/plain",
+    ".sql": "text/plain",
+    ".log": "text/plain",
+    ".sh": "text/plain",
+    ".ps1": "text/plain",
+    ".rtf": "application/rtf",
 }
 ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 ALLOWED_VIDEO_MIMES = frozenset({"video/mp4", "video/webm"})
-ALLOWED_MEDIA_MIMES = ALLOWED_IMAGE_MIMES | ALLOWED_VIDEO_MIMES
+ALLOWED_DOC_MIMES = frozenset(
+    {
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "text/csv",
+        "text/plain",
+        "text/markdown",
+        "application/json",
+        "application/x-yaml",
+        "text/yaml",
+        "application/xml",
+        "text/xml",
+        "text/html",
+        "text/css",
+        "application/javascript",
+        "text/javascript",
+        "text/x-python",
+        "application/rtf",
+    }
+)
+ALLOWED_MEDIA_MIMES = ALLOWED_IMAGE_MIMES | ALLOWED_VIDEO_MIMES | ALLOWED_DOC_MIMES
 MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_LOCAL_VIDEO_BYTES = 25 * 1024 * 1024
-MAX_TURN_MEDIA_COUNT = 4
-MAX_TURN_TOTAL_MEDIA_BYTES = 30 * 1024 * 1024
-_ALLOWED_DISK_EXTS = set(MIME_TO_EXT.values()) | {".jpeg"}
+MAX_LOCAL_DOC_BYTES = 25 * 1024 * 1024
+MAX_TURN_MEDIA_COUNT = 5
+MAX_TURN_TOTAL_MEDIA_BYTES = 35 * 1024 * 1024
+_ALLOWED_DISK_EXTS = set(EXT_TO_MIME.keys())
+
+
+def classify_media_kind(mime_type: str, filename: str = "") -> str:
+    m = (mime_type or "").lower()
+    if m.startswith("image/"):
+        return "image"
+    if m.startswith("video/"):
+        return "video"
+    ext = Path(filename).suffix.lower() if filename else ""
+    if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        return "image"
+    if ext in {".mp4", ".webm"}:
+        return "video"
+    return "document"
 
 
 def normalize_media_mime(mime_type: Optional[str], filename: str = "") -> Optional[str]:
     """Return canonical allowed MIME type or None if unsupported."""
-    raw = (mime_type or "").split(";")[0].strip().lower()
-    if raw == "image/jpg":
-        raw = "image/jpeg"
-    if raw in ALLOWED_MEDIA_MIMES:
-        return raw
     if filename:
         ext = Path(filename).suffix.lower()
         mapped = EXT_TO_MIME.get(ext)
         if mapped in ALLOWED_MEDIA_MIMES:
             return mapped
+    raw = (mime_type or "").split(";")[0].strip().lower()
+    if raw == "image/jpg":
+        raw = "image/jpeg"
+    if raw in ALLOWED_MEDIA_MIMES:
+        return raw
     return None
 
 
@@ -110,7 +204,7 @@ class MediaStore:
             mime_type
             or EXT_TO_MIME.get(path.suffix.lower())
             or mimetypes.guess_type(str(path))[0]
-            or "image/png"
+            or "application/octet-stream"
         )
         abs_posix = path.resolve().as_posix()
         file_url = f"file:///{abs_posix}"
@@ -121,6 +215,7 @@ class MediaStore:
             "file_url": file_url,
             "http_url": f"/media/{path.name}",
             "mime_type": mime,
+            "kind": classify_media_kind(mime, path.name),
             "size_bytes": path.stat().st_size if path.exists() else 0,
             "source": source,
             "alt": alt or path.name,
@@ -153,18 +248,62 @@ class MediaStore:
     ) -> Dict[str, Any]:
         norm_mime = normalize_media_mime(mime_type, alt)
         if not norm_mime:
-            raise ValueError(f"Unsupported media MIME type: {mime_type!r}")
-        ext = MIME_TO_EXT[norm_mime]
-        filename = self._next_filename(ext, prefix="up_")
+            raise ValueError(f"Unsupported file MIME type: {mime_type!r}")
+        orig_ext = Path(alt).suffix.lower() if alt else ""
+        ext = orig_ext if orig_ext in EXT_TO_MIME else MIME_TO_EXT.get(norm_mime, ".bin")
+        # Preserve a clean ASCII/CJK stem hint for documents so staged files are easily recognizable
+        clean_stem = ""
+        if alt:
+            stem_raw = Path(alt).stem.strip()
+            stem_safe = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in stem_raw).strip("_")[:32]
+            if stem_safe and stem_safe.lower() not in {"upload", "pasted", "image", "blob"}:
+                clean_stem = stem_safe + "_"
+        filename = self._next_filename(ext, prefix=f"up_{clean_stem}")
         dest = self.media_dir / filename
         dest.write_bytes(raw_bytes)
-        rec = self._build_record(dest, source=source, alt=alt, mime_type=norm_mime)
+        rec = self._build_record(dest, source=source, alt=alt or filename, mime_type=norm_mime)
         self._items.insert(0, rec)
         self._save_index()
         return rec
 
+    def delete_item(self, filename: str) -> bool:
+        target = self.resolve_safe_path(filename)
+        removed = False
+        if target and target.exists():
+            try:
+                target.unlink()
+                removed = True
+            except OSError:
+                return False
+        before = len(self._items)
+        self._items = [it for it in self._items if it.get("filename") != filename]
+        if removed or len(self._items) != before:
+            self._save_index()
+            return True
+        return False
+
+    def clear_all(self) -> int:
+        count = 0
+        for p in list(self.media_dir.iterdir()):
+            if not p.is_file() or p.name.startswith("_"):
+                continue
+            try:
+                p.unlink()
+                count += 1
+            except OSError:
+                pass
+        self._items = []
+        self._save_index()
+        return count
+
     def list_media(self, limit: int = 60) -> List[Dict[str, Any]]:
-        self._items = [it for it in self._items if (self.media_dir / it["filename"]).exists()]
+        live: List[Dict[str, Any]] = []
+        for it in self._items:
+            if (self.media_dir / it.get("filename", "")).exists():
+                if not it.get("kind"):
+                    it["kind"] = classify_media_kind(str(it.get("mime_type") or ""), str(it.get("filename") or ""))
+                live.append(it)
+        self._items = live
         return self._items[:limit]
 
     def resolve_safe_path(self, filename: str) -> Optional[Path]:

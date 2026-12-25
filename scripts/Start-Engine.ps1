@@ -1,7 +1,7 @@
 ﻿param(
     [string]$Profile = "",
     [ValidateSet("auto", "edge", "chrome")]
-    [string]$Browser = "auto",
+    [string]$Browser = "chrome",
     [switch]$SkipBrowser,
     [switch]$Minimized,
     [switch]$OffScreen,
@@ -199,7 +199,39 @@ $browserArgs = @(
 if ($OffScreen) {
     $browserArgs += "--window-position=-2400,-2400"
 }
-$browserArgs += "https://gemini.google.com/app"
+
+# Launch directly into last session URL when auto_resume_last_chat is enabled and no pending handoff
+$launchUrl = "https://gemini.google.com/app"
+$autoResume = $true
+if ($cfg.context_guard -and $null -ne $cfg.context_guard.auto_resume_last_chat) {
+    $autoResume = [bool]$cfg.context_guard.auto_resume_last_chat
+}
+$pendingHandoffPath = Join-Path $LogsDir "pending_handoff.json"
+$hasPendingHandoff = $false
+if (Test-Path -LiteralPath $pendingHandoffPath -PathType Leaf) {
+    try {
+        $phObj = Get-Content -LiteralPath $pendingHandoffPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($phObj -and $phObj.profile_id -eq $Profile -and -not [string]::IsNullOrWhiteSpace([string]$phObj.brief)) {
+            $hasPendingHandoff = $true
+        }
+    } catch {}
+}
+if ($autoResume -and -not $hasPendingHandoff) {
+    $lastSessionPath = Join-Path $LogsDir "last_session.json"
+    if (Test-Path -LiteralPath $lastSessionPath -PathType Leaf) {
+        try {
+            $lsObj = Get-Content -LiteralPath $lastSessionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $profEntry = $lsObj.PSObject.Properties[$Profile]
+            if ($profEntry -and $profEntry.Value -and $profEntry.Value.url) {
+                $candUrl = [string]$profEntry.Value.url
+                if ($candUrl -match '^https://gemini\.google\.com/(?:u/\d+/)?app/[a-zA-Z0-9_-]{6,}') {
+                    $launchUrl = $candUrl
+                }
+            }
+        } catch {}
+    }
+}
+$browserArgs += $launchUrl
 $winStyle = if ($Minimized) { "Minimized" } else { "Normal" }
 Start-Process -FilePath $browserExe -ArgumentList $browserArgs -WindowStyle $winStyle | Out-Null
 

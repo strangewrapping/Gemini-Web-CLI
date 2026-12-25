@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+CHECKER="$REPO_ROOT/scripts/git-hooks/pre_commit_check.py"
+
+if [ -x "$REPO_ROOT/venv/Scripts/python.exe" ]; then
+    exec "$REPO_ROOT/venv/Scripts/python.exe" "$CHECKER"
+elif [ -x "$REPO_ROOT/venv/bin/python" ]; then
+    exec "$REPO_ROOT/venv/bin/python" "$CHECKER"
+elif command -v python3 >/dev/null 2>&1; then
+    exec python3 "$CHECKER"
+else
+    exec python "$CHECKER"
+fi
