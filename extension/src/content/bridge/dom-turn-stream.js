@@ -17,6 +17,8 @@
     const rollbackFailFastMs = ctx.rollbackFailFastMs;
 
     const startedAt = Date.now();
+    let approvalWaitStart = 0;
+    let pausedApprovalMs = 0;
     let idleNoTurnSince = 0;
     let idleNoTurnPolls = 0;
     let targetResp = null;
@@ -62,10 +64,6 @@
 
       function checkProgress() {
         if (finished || turnState.cancelled) return;
-        if (Date.now() - startedAt > timeoutMs) {
-          finish(Object.assign(new Error('Turn timed out after ' + Math.round(timeoutMs / 1000) + 's'), { code: 'timeout' }));
-          return;
-        }
 
         const currentResps = D.getResponseContainers();
         if (!targetResp || !targetResp.isConnected) {
@@ -96,8 +94,17 @@
         let activeCards = D.getVisibleConfirmationCards(targetResp || document);
         if (!activeCards.length && targetResp) activeCards = D.getVisibleConfirmationCards(document);
         if (activeCards.length > 0) {
+          if (!approvalWaitStart) approvalWaitStart = Date.now();
           lastConfirmClickAt = Date.now();
           lastChangeAt = Date.now();
+        } else if (approvalWaitStart > 0) {
+          pausedApprovalMs += (Date.now() - approvalWaitStart);
+          approvalWaitStart = 0;
+        }
+        const activeElapsed = Date.now() - startedAt - pausedApprovalMs - (approvalWaitStart ? (Date.now() - approvalWaitStart) : 0);
+        if (activeCards.length === 0 && activeElapsed > timeoutMs) {
+          finish(Object.assign(new Error('Turn timed out after ' + Math.round(timeoutMs / 1000) + 's'), { code: 'timeout' }));
+          return;
         }
         if (targetResp) {
           for (const discBtn of targetResp.querySelectorAll('button[data-testid="confirmation-body-disclosure"][aria-expanded="false"]')) {

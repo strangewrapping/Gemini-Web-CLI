@@ -211,3 +211,50 @@ def test_stream_core_exec_turn_works_when_bridge_server_not_in_sys_modules(monke
     fn1 = stream_core._get_exec_turn(server.state)
     fn2 = stream_guarded._get_exec_turn(server.state)
     assert callable(fn1) and callable(fn2)
+
+
+def test_sse_clients_do_not_buffer_iter_bytes_with_fixed_chunk_size():
+    """Regression test: httpx iter_bytes(chunk_size=N) buffers <N trailing bytes and traps approval SSE frames."""
+    root = Path(__file__).resolve().parents[1]
+    for rel in ("bridge/tui/stream_worker.py", "bridge/cli_classic.py"):
+        src = (root / rel).read_text(encoding="utf-8")
+        assert "iter_bytes()" in src, f"{rel} should stream SSE with unbuffered iter_bytes()"
+        assert "iter_bytes(chunk_size=" not in src, f"{rel} must not pass chunk_size= to iter_bytes()"
+
+
+def test_turn_timeout_pauses_while_waiting_for_approval(monkeypatch):
+    ext = server.ExtensionConnection(
+        ws=SimpleNamespace(send_text=AsyncMock()),
+        client_id="ext_ap_1",
+        profile_id="default",
+        url="https://gemini.google.com/app",
+        active_model="Neon",
+        editor_ready=True,
+    )
+    monkeypatch.setattr(server.state, "extensions", {"ext_ap_1": ext})
+    monkeypatch.setattr(server.state, "config", {"profiles": {"active": "default"}, "stream": {"turn_timeout_s": 0.1}})
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(server.state, "record_usage_event", lambda **_kw: None)
+
+    async def fake_send_text(raw):
+        msg = json.loads(raw)
+        tid = msg["turnId"]
+        q = server.state.active_turn_queues[tid]
+        await q.put({"type": "TOOL_EVENT", "turnId": tid, "toolId": "t1", "status": "pending_approval", "toolName": "file write"})
+
+        async def _approve_later():
+            await asyncio.sleep(0.25)
+            await q.put({"type": "TOOL_EVENT", "turnId": tid, "toolId": "t1", "status": "done", "toolName": "file write"})
+            await q.put({"type": "STREAM_DELTA", "turnId": tid, "delta": "Approved OK"})
+            await q.put({"type": "TURN_DONE", "turnId": tid, "finalText": "Approved OK", "toolCards": 1})
+
+        asyncio.create_task(_approve_later())
+
+    ext.ws.send_text = fake_send_text
+
+    async def collect():
+        return [ev async for ev in server.execute_web_turn(ext, prompt_text="write", images=[], apply_prefix=False, count_in_session=False)]
+
+    events = asyncio.run(collect())
+    assert not any(e["kind"] == "error" for e in events)
+    assert any(e["kind"] == "done" and e["final_text"] == "Approved OK" for e in events)

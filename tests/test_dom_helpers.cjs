@@ -365,6 +365,108 @@ async function testHiddenWindowStopPreventsPrematureTurnDone(source) {
   assert.ok(doneEv.finalText.includes('最终结果已完成'), 'finalText must include text rendered right before Stop cleared');
 }
 
+// 7) Waiting on a pending approval card must pause the turn timeout clock (never time out while awaiting user)
+async function testApprovalWaitPausesDomTimeout(source) {
+  const events = [];
+  let listener = null;
+  let cardVisible = false;
+  let responses = [];
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.attrs['contenteditable'] = 'true';
+  const sendBtn = makeElement('button');
+  sendBtn.attrs['aria-label'] = '发送';
+
+  const card = makeElement('remy-confirmation-card-v2');
+  const allowBtn = makeElement('button');
+  allowBtn.innerText = '允许一次';
+  allowBtn.textContent = '允许一次';
+  const denyBtn = makeElement('button');
+  denyBtn.innerText = '不允许';
+  denyBtn.textContent = '不允许';
+  card.querySelectorAll = (sel) => (sel.includes('button') ? [allowBtn, denyBtn] : []);
+
+  const respContainer = makeElement('model-response');
+  const msgContent = makeElement('message-content');
+  msgContent.parentElement = respContainer;
+  msgContent.childNodes = [];
+  respContainer.querySelectorAll = (sel) => {
+    if (sel.includes('remy-confirmation-card-v2')) return cardVisible ? [card] : [];
+    if (sel.includes('message-content')) return [msgContent];
+    return [];
+  };
+
+  sendBtn.click = () => {
+    cardVisible = true;
+    responses = [respContainer];
+    // Hold approval card open for 300ms (> turnTimeoutS=0.15s), then approve & finish
+    setTimeout(() => {
+      cardVisible = false;
+      msgContent.childNodes = [{ nodeType: 3, nodeValue: '审批后顺利完成' }];
+    }, 300);
+  };
+
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        sendMessage(msg) {
+          if (msg && msg.type === 'BRIDGE_EVENT') events.push(msg.event);
+          return Promise.resolve();
+        },
+      },
+    },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'delete') { editor.innerText = ''; editor.textContent = ''; return true; }
+        if (cmd === 'insertText') { editor.innerText += val; editor.textContent += val; return true; }
+        return false;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('ql-editor')) return [editor];
+        if (sel.includes('aria-label*="发送"') || sel.includes('button.send-button')) return [sendBtn];
+        if (sel.includes('remy-confirmation-card-v2')) return cardVisible ? [card] : [];
+        if (sel.includes('model-response')) return responses;
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app', pathname: '/app' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    MutationObserver: class { observe() {} disconnect() {} },
+    setTimeout, clearTimeout, setInterval, clearInterval, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+
+  listener(
+    { type: 'BRIDGE_SEND_PROMPT', payload: { turnId: 'turn_ap_pause_1', text: 'run', settleMs: 60, turnTimeoutS: 0.15 } },
+    {},
+    () => {},
+  );
+  // Wait past turnTimeoutS (150ms) while card is open (300ms) and verify streaming resumes after approval
+  const deltaEv = await waitForEvent(
+    events,
+    (e) => e.type === 'STREAM_DELTA' && String(e.delta || '').includes('审批后顺利完成'),
+    1500,
+  );
+  const errEv = events.find((e) => e.type === 'TURN_ERROR' && e.turnId === 'turn_ap_pause_1');
+  assert.equal(errEv, undefined, 'must NOT time out while waiting on confirmation card: ' + JSON.stringify(errEv));
+  assert.ok(deltaEv, 'must keep streaming after approval');
+  listener({ type: 'BRIDGE_STOP_TURN' }, {}, () => {});
+}
+
 module.exports = {
   loadBridgeDomSource,
   makeElement,
@@ -372,4 +474,5 @@ module.exports = {
   testConversationLifecycleDom,
   testStopDeniesPendingApprovalThenClicksStop,
   testHiddenWindowStopPreventsPrematureTurnDone,
+  testApprovalWaitPausesDomTimeout,
 };

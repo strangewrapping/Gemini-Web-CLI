@@ -85,7 +85,7 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
 
                 buf = ""
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-                for chunk_bytes in resp.iter_bytes(chunk_size=128):
+                for chunk_bytes in resp.iter_bytes():
                     if abort_ev.is_set():
                         streamer.flush()
                         try:

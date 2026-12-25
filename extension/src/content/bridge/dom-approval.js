@@ -13,6 +13,8 @@
     const seen = new Set();
     for (const c of cards) {
       if (!D.isCssVisible(c)) continue;
+      // Avoid counting both <remy-confirmation-card-v2> and its inner <gem-banner.remy-confirmation-card-v2>
+      if (visible.some(function (existing) { return existing.contains && existing.contains(c); })) continue;
       // Use isCssVisible (not bounding rect) so hidden/background Chrome windows still detect cards.
       const btns = Array.from(c.querySelectorAll('button')).filter(function (b) {
         return D.isCssVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';

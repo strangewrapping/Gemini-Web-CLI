@@ -125,15 +125,22 @@ async def execute_web_turn(
     try:
         await ext.ws.send_text(json.dumps(payload, ensure_ascii=False))
         deadline = time.monotonic() + timeout_s + 15.0
+        last_tick = time.monotonic()
+        awaiting_approval = False
 
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            now_m = time.monotonic()
+            if awaiting_approval:
+                deadline += max(0.0, now_m - last_tick)
+            last_tick = now_m
+            remaining = deadline - now_m
+            if not awaiting_approval and remaining <= 0:
                 state.session.last_failed_prompt = prompt_text
                 yield {"kind": "error", "code": "timeout", "error": f"Bridge timed out after {int(timeout_s)}s."}
                 return
             try:
-                ev = await asyncio.wait_for(q.get(), timeout=min(remaining, 15.0))
+                wait_slice = 15.0 if awaiting_approval else min(remaining, 15.0)
+                ev = await asyncio.wait_for(q.get(), timeout=max(0.05, wait_slice))
             except asyncio.TimeoutError:
                 if ext.client_id not in state.extensions:
                     state.session.last_failed_prompt = prompt_text
@@ -143,14 +150,21 @@ async def execute_web_turn(
 
             ev_type = ev.get("type")
             if ev_type == "TOOL_EVENT":
+                ev_st = str(ev.get("status") or "").lower()
+                if ev_st in {"pending_approval", "blocked_readonly"}:
+                    awaiting_approval = True
+                elif ev_st in {"running", "done"}:
+                    awaiting_approval = False
                 yield {"kind": "tool_event", "event": ev}
             elif ev_type == "TURN_STAGE":
                 if ev.get("stage") == "chip_fallback":
                     logger.warning("Turn %s chip fallback: %s", turn_id, ev.get("detail"))
             elif ev_type == "THOUGHT_DELTA":
+                awaiting_approval = False
                 if ev.get("delta"):
                     yield {"kind": "thought", "text": ev["delta"]}
             elif ev_type == "STREAM_DELTA":
+                awaiting_approval = False
                 if ev.get("delta"):
                     out_text_acc += ev["delta"]
                     yield {"kind": "delta", "text": ev["delta"]}
