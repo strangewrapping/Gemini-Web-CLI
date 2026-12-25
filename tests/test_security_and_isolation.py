@@ -201,3 +201,13 @@ def test_handoff_aborts_cleanly_when_new_chat_fails(tmp_path, monkeypatch):
     assert ok is False
     assert "无法切换到全新空白对话" in err
     assert Path(path).exists()
+
+
+def test_stream_core_exec_turn_works_when_bridge_server_not_in_sys_modules(monkeypatch):
+    """Regression test: running `python bridge/server.py` (__main__) must never break stream_core."""
+    from bridge.srv import stream_core, stream_guarded
+
+    monkeypatch.delitem(sys.modules, "bridge.server", raising=False)
+    fn1 = stream_core._get_exec_turn(server.state)
+    fn2 = stream_guarded._get_exec_turn(server.state)
+    assert callable(fn1) and callable(fn2)

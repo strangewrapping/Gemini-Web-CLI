@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import functools
 import sys
 from typing import Any, AsyncGenerator, Dict, Optional
 
 from bridge.gemini_sse import build_gemini_chunk
 
 from .config_helpers import _extract_conv_id, _map_bridge_error_code
-from .turn_engine import _should_apply_prefix, apply_post_turn_lifecycle
+from .turn_engine import _should_apply_prefix, apply_post_turn_lifecycle, execute_web_turn as _raw_exec_turn
 
 
-def _get_exec_turn():
+def _get_exec_turn(state: Any):
     srv = sys.modules.get("bridge.server")
-    return getattr(srv, "execute_web_turn")
+    fn = getattr(srv, "execute_web_turn", None) if srv is not None else None
+    return fn if callable(fn) else functools.partial(_raw_exec_turn, state)
 
 
 async def stream_guarded_turn(
@@ -74,7 +76,7 @@ async def stream_guarded_turn(
         prefix_mode = str(guarded_options.get("mcp_prefix") or "auto")
         apply_prefix = True if prefix_mode == "on" else (False if prefix_mode == "off" else _should_apply_prefix(state, None))
         images_to_send = list(parsed.images) + list(guarded_options.get("inline_images") or [])
-        exec_turn = _get_exec_turn()
+        exec_turn = _get_exec_turn(state)
         async for ev in exec_turn(
             ext,
             parsed.text,

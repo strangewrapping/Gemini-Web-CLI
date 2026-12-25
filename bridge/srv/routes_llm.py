@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 import uuid
 from typing import Any, AsyncGenerator, Dict, List, Optional
@@ -22,6 +23,8 @@ from bridge.protocols.openai_chat import (
 
 from .config_helpers import _parse_conversation_lifecycle_options, _parse_guarded_mcp_options
 from .stream_core import stream_turn_chunks
+
+logger = logging.getLogger("gemini_bridge")
 
 
 def register_llm_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
@@ -152,8 +155,18 @@ def register_llm_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
         if action == "streamGenerateContent":
             if (request.query_params.get("alt") or "").lower() == "sse":
                 async def sse_gen() -> AsyncGenerator[str, None]:
-                    async for chunk in stream_turn_chunks(state, body, model_name):
-                        yield format_sse_frame(chunk)
+                    try:
+                        async for chunk in stream_turn_chunks(state, body, model_name):
+                            yield format_sse_frame(chunk)
+                    except Exception as exc:
+                        logger.exception("Unhandled error in SSE stream: %s", exc)
+                        err_ch = build_gemini_chunk(
+                            f"\n\n**Bridge Server Error:** `{type(exc).__name__}: {exc}`",
+                            finish_reason="STOP",
+                            model_version=model_name,
+                        )
+                        err_ch["bridgeError"] = {"code": "server_error", "error": str(exc)}
+                        yield format_sse_frame(err_ch)
                 return StreamingResponse(sse_gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
             async def json_arr_gen() -> AsyncGenerator[str, None]:

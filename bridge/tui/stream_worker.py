@@ -211,7 +211,7 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
             ans_md,
             max(0.1, time.monotonic() - started_at),
             last_usage_meta,
-            had_error=bool(bridge_error),
+            had_error=bool(bridge_error or not has_output),
         )
         if ans_md.strip():
             sess.answer_history.append({"prompt": prompt_text, "answer": ans_md.strip()})
