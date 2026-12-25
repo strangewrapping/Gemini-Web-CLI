@@ -52,7 +52,8 @@ def test_normalize_mime_and_base64_estimate() -> None:
     assert normalize_media_mime("image/jpg") == "image/jpeg"
     assert normalize_media_mime("video/mp4; codecs=avc1") == "video/mp4"
     assert normalize_media_mime("application/octet-stream", "clip.webm") == "video/webm"
-    assert normalize_media_mime("application/octet-stream", "notes.txt") is None
+    assert normalize_media_mime("application/octet-stream", "notes.txt") == "text/plain"
+    assert normalize_media_mime("application/octet-stream", "payload.exe") is None
 
     raw = b"0123456789abcdef"
     b64 = base64.b64encode(raw).decode("ascii")

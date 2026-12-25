@@ -107,8 +107,8 @@ def test_html_pages_load_shared_i18n_and_default_english():
 
 def test_companion_web_ui_defaults_to_zh_with_en_toggle():
     bridge_html = BRIDGE_HTML.read_text(encoding="utf-8")
-    assert '<html lang="en">' in bridge_html
-    assert "<title>Gemini Web Bridge</title>" in bridge_html
+    assert 'lang="zh-CN"' in bridge_html
+    assert 'id="btnLangToggle"' in bridge_html
 
     bridge_js = BRIDGE_JS.read_text(encoding="utf-8")
     assert "let lang = localStorage.getItem('gwb_lang') || 'zh';" in bridge_js
