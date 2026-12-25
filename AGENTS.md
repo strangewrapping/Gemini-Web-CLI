@@ -6,11 +6,11 @@ Local loopback bridge (`127.0.0.1:18765`) connecting Gemini Web (`gemini.google.
 
 - `bridge/cli.py` + `bridge/cli_*.py` — CLI entry (`cli`), theme (`cli_theme`), completer (`cli_completer`), Markdown/tables (`cli_markdown`), banner (`cli_banner`), classic fallback (`cli_classic`)
 - `bridge/tui/` — Full-screen `prompt_toolkit` TUI (`app`, `session`, `bars`, `clipboard`, `code_cards`, `commands`, `keybindings`, `poller`, `retheme`, `selection`, `stream_worker`, `turn_ui`, `transcript`)
-- `bridge/server.py` + `bridge/srv/` — FastAPI bridge facade & submodules (`config_helpers`, `state`, `lease`, `handoff`, `turn_engine`, `slash_handlers`, `stream_core`, `routes_llm`, `routes_api`, `routes_session`, `routes_media`, `ws_extension`, `browser_vis`)
+- `bridge/server.py` + `bridge/srv/` — FastAPI bridge facade & submodules (`config_helpers`, `formatters`, `state`, `lease`, `handoff`, `turn_engine`, `slash_handlers`, `stream_core`, `stream_guarded`, `routes_llm`, `routes_api`, `routes_session`, `routes_media`, `ws_extension`, `ws_sync`, `browser_vis`)
 - `bridge/features/` — Modular slash commands (`/cd`, `/plan`, `/goal`, `/review`, `/rewind`, `/update`)
 - `bridge/protocols/openai_chat.py` — Local OpenAI `/v1/chat/completions` & `/v1/models` adapter
 - `bridge/static/` — Neo-Brutalist Companion Web UI (`/ui`)
-- `extension/src/` — MV3 service worker (`background/`) & Gemini Web DOM engine (`content/`)
+- `extension/src/` — MV3 service worker (`background/bridge-ws*.js`) & modular Gemini Web DOM engine (`content/bridge/dom-*.js` + `content/bridge-dom.js`)
 - `docs/` — Deployment handoff & architecture notes (see `docs/DEPLOY_HANDOFF.md`)
 
 ## Engineering & Git Rules

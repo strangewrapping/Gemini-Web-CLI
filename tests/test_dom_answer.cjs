@@ -1,42 +1,19 @@
-// Exercise the actual extension DOM engine:
+// Exercise the actual modular extension DOM engine:
 //   1. Zero-size occluded & CSS-hidden answer extraction
 //   2. Early BRIDGE_STOP_TURN cancellation before Send / stream cleanup (Issue #6)
 //   3. Late non-prefix Markdown reflow before TURN_DONE (Issue #6)
+//   4. Conversation lifecycle DOM helpers (via test_dom_helpers.cjs)
+//   5. Task-mode switch & rollback fail-fast
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
+const {
+  loadBridgeDomSource,
+  makeElement,
+  waitForEvent,
+  testConversationLifecycleDom,
+} = require('./test_dom_helpers.cjs');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'extension', 'src', 'content', 'bridge-dom.js'), 'utf8');
-
-function makeElement(tag) {
-  const el = {
-    nodeType: 1,
-    tagName: tag.toUpperCase(),
-    isConnected: true,
-    hidden: false,
-    disabled: false,
-    className: '',
-    innerText: '',
-    textContent: '',
-    parentElement: null,
-    childNodes: [],
-    style: { display: 'block', visibility: 'visible', opacity: '1' },
-    attrs: {},
-    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
-    setAttribute(k, v) { this.attrs[k] = String(v); },
-    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 30 }; },
-    closest() { return null; },
-    contains(other) { return other === this; },
-    querySelectorAll() { return []; },
-    querySelector() { return null; },
-    cloneNode() { return { querySelectorAll: () => [], innerText: this.innerText, textContent: this.textContent }; },
-    focus() {},
-    click() {},
-    dispatchEvent() { return true; },
-  };
-  return el;
-}
+const source = loadBridgeDomSource();
 
 // 1) Zero-size answer & hidden/thought filtering
 (function testZeroSizeAnswer() {
@@ -68,7 +45,6 @@ function makeElement(tag) {
   root.closest = () => ({ tagName: 'MODEL-THOUGHTS' });
   assert.equal(extract(container), '', 'thinking content must be ignored');
 
-  // React/Neon DOM: data-model-response-turn-id with action bar ignored
   const reactResp = makeElement('section');
   reactResp.setAttribute('data-test-id', 'model-response');
   const reactTurn = makeElement('div');
@@ -145,12 +121,7 @@ async function testEarlyCancelBeforeSend() {
       this.observe = () => { observerStarted = true; };
       this.disconnect = () => { observerDisconnected = true; };
     },
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    Date,
-    Promise,
+    setTimeout, clearTimeout, setInterval, clearInterval, Date, Promise,
   };
   vm.runInNewContext(source, context);
   assert.ok(listener, 'onMessage listener should be registered');
@@ -190,7 +161,6 @@ async function testLateReflowBeforeTurnDone() {
   respContainer.querySelectorAll = (sel) => {
     if (sel.includes('message-content')) return [msgContent];
     if (sel === 'img') {
-      // Simulate DOM reflow occurring during captureResponseImages()
       if (stage === 'sent') {
         stage = 'reflowed';
         const strong = makeElement('strong');
@@ -203,10 +173,7 @@ async function testLateReflowBeforeTurnDone() {
   };
 
   let responses = [];
-  sendBtn.click = () => {
-    stage = 'sent';
-    responses = [respContainer];
-  };
+  sendBtn.click = () => { stage = 'sent'; responses = [respContainer]; };
 
   const context = {
     chrome: {
@@ -245,16 +212,8 @@ async function testLateReflowBeforeTurnDone() {
     KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
     InputEvent: function InputEvent(t) { this.type = t; },
     Event: function Event(t) { this.type = t; },
-    MutationObserver: function MutationObserver() {
-      this.observe = () => {};
-      this.disconnect = () => {};
-    },
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    Date,
-    Promise,
+    MutationObserver: function MutationObserver() { this.observe = () => {}; this.disconnect = () => {}; },
+    setTimeout, clearTimeout, setInterval, clearInterval, Date, Promise,
   };
   vm.runInNewContext(source, context);
 
@@ -270,175 +229,6 @@ async function testLateReflowBeforeTurnDone() {
   assert.equal(done.finalText, 'abd**e**');
   assert.ok(deltas.length >= 2, 'late non-prefix reflow must emit an extra STREAM_DELTA');
   assert.ok(deltas.join('').includes('d**e**'), 'reflow tail must be streamed: ' + JSON.stringify(deltas));
-}
-
-// 4) Conversation lifecycle helpers: extractConversationIdFromUrl, renameConversation, deleteConversation
-async function testConversationLifecycleDom() {
-  let menuOpen = false;
-  let renameDialogOpen = false;
-  let deleteDialogOpen = false;
-  let currentTitle = 'Quarterly Architecture Review';
-  let rowExists = true;
-  const clickedLog = [];
-
-  const rowLink = makeElement('a');
-  rowLink.attrs['href'] = '/app/abc1234567';
-  const titleSpan = makeElement('span');
-  Object.defineProperty(titleSpan, 'innerText', { get: () => currentTitle, set: (v) => { currentTitle = v; } });
-  Object.defineProperty(titleSpan, 'textContent', { get: () => currentTitle, set: (v) => { currentTitle = v; } });
-  Object.defineProperty(rowLink, 'innerText', { get: () => currentTitle });
-  Object.defineProperty(rowLink, 'textContent', { get: () => currentTitle });
-  rowLink.querySelectorAll = () => [];
-  rowLink.querySelector = () => null;
-
-  const rowContainer = makeElement('div');
-  rowContainer.attrs['role'] = 'listitem';
-  rowLink.parentElement = rowContainer;
-
-  const moreBtn = makeElement('button');
-  moreBtn.attrs['aria-label'] = 'More options';
-  moreBtn.parentElement = rowContainer;
-  moreBtn.click = () => { menuOpen = true; clickedLog.push('more'); };
-  moreBtn.dispatchEvent = () => true;
-
-  rowContainer.querySelectorAll = (sel) => {
-    if (sel.includes('a[href*="/app/"]')) return rowExists ? [rowLink] : [];
-    if (sel.includes('button')) return [moreBtn];
-    return [];
-  };
-
-  const renameMenuItem = makeElement('button');
-  renameMenuItem.attrs['role'] = 'menuitem';
-  renameMenuItem.innerText = 'Rename';
-  renameMenuItem.textContent = 'Rename';
-  renameMenuItem.click = () => { menuOpen = false; renameDialogOpen = true; clickedLog.push('menu_rename'); };
-
-  const deleteMenuItem = makeElement('button');
-  deleteMenuItem.attrs['role'] = 'menuitem';
-  deleteMenuItem.innerText = 'Delete';
-  deleteMenuItem.textContent = 'Delete';
-  deleteMenuItem.click = () => { menuOpen = false; deleteDialogOpen = true; clickedLog.push('menu_delete'); };
-
-  const renameDialog = makeElement('div');
-  renameDialog.attrs['role'] = 'dialog';
-  const renameInput = makeElement('input');
-  renameInput.type = 'text';
-  renameInput.value = currentTitle;
-  renameInput.select = () => {};
-  const renameConfirmBtn = makeElement('button');
-  renameConfirmBtn.innerText = 'Rename';
-  renameConfirmBtn.textContent = 'Rename';
-  renameConfirmBtn.click = () => {
-    currentTitle = renameInput.value;
-    renameDialogOpen = false;
-    clickedLog.push('confirm_rename');
-  };
-  renameDialog.querySelectorAll = (sel) => {
-    if (sel.includes('input')) return [renameInput];
-    if (sel.includes('button')) return [renameConfirmBtn];
-    return [];
-  };
-
-  const deleteDialog = makeElement('div');
-  deleteDialog.attrs['role'] = 'dialog';
-  const deleteConfirmBtn = makeElement('button');
-  deleteConfirmBtn.innerText = 'Delete';
-  deleteConfirmBtn.textContent = 'Delete';
-  deleteConfirmBtn.click = () => {
-    deleteDialogOpen = false;
-    rowExists = false;
-    clickedLog.push('confirm_delete');
-  };
-  deleteDialog.querySelectorAll = (sel) => {
-    if (sel.includes('button')) return [deleteConfirmBtn];
-    return [];
-  };
-
-  const context = {
-    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage: () => Promise.resolve() } },
-    window: { getComputedStyle: (el) => el.style },
-    document: {
-      body: makeElement('body'),
-      querySelectorAll(sel) {
-        if (sel.includes('a[href*="/app/"]')) return rowExists ? [rowLink] : [];
-        if (sel.includes('[role="menuitem"]') || sel.includes('mat-menu-item')) {
-          return menuOpen ? [renameMenuItem, deleteMenuItem] : [];
-        }
-        if (sel.includes('input')) return renameDialogOpen ? [renameInput] : [];
-        if (sel.includes('[role="dialog"]') || sel.includes('mat-dialog-container')) {
-          if (renameDialogOpen) return [renameDialog];
-          if (deleteDialogOpen) return [deleteDialog];
-          return [];
-        }
-        return [];
-      },
-      querySelector() { return null; },
-    },
-    location: { href: 'https://gemini.google.com/app/abc1234567', pathname: '/app/abc1234567' },
-    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
-    PointerEvent: function PointerEvent(t) { this.type = t; },
-    MouseEvent: function MouseEvent(t) { this.type = t; },
-    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
-    InputEvent: function InputEvent(t) { this.type = t; },
-    Event: function Event(t) { this.type = t; },
-    setTimeout,
-    clearTimeout,
-    Date,
-    Promise,
-  };
-  vm.runInNewContext(source, context);
-  const dom = context.GeminiBridgeDOM;
-
-  // extractConversationIdFromUrl
-  assert.equal(dom.extractConversationIdFromUrl('https://gemini.google.com/app/abc1234567'), 'abc1234567');
-  assert.equal(dom.extractConversationIdFromUrl('https://gemini.google.com/app/abc1234567?hl=zh'), 'abc1234567');
-  assert.equal(dom.extractConversationIdFromUrl('https://gemini.google.com/app/settings'), '');
-  assert.equal(dom.extractConversationIdFromUrl('https://gemini.google.com/app'), '');
-
-  // renameConversation happy path
-  const r1 = await dom.renameConversation({ conversationId: 'abc1234567', prefix: '[CLI-DSH]' });
-  assert.equal(r1.ok, true, 'rename should succeed: ' + JSON.stringify(r1));
-  assert.equal(r1.skipped, false);
-  assert.equal(r1.title, '[CLI-DSH] Quarterly Architecture Review');
-  assert.equal(currentTitle, '[CLI-DSH] Quarterly Architecture Review');
-
-  // renameConversation idempotent skip
-  const r2 = await dom.renameConversation({ conversationId: 'abc1234567', prefix: '[CLI-DSH]' });
-  assert.equal(r2.ok, true);
-  assert.equal(r2.skipped, true, 'already prefixed title must be skipped idempotently');
-
-  // deleteConversation safety guard: empty convId on root /app must refuse
-  context.location.href = 'https://gemini.google.com/app';
-  context.location.pathname = '/app';
-  const dRefuse = await dom.deleteConversation({});
-  assert.equal(dRefuse.ok, false, 'deleteConversation must refuse without a valid conversationId');
-
-  // deleteConversation happy path
-  const d1 = await dom.deleteConversation({ conversationId: 'abc1234567' });
-  assert.equal(d1.ok, true, 'delete should succeed: ' + JSON.stringify(d1));
-  assert.equal(d1.deleted, true);
-  assert.equal(d1.conversationId, 'abc1234567');
-  assert.equal(rowExists, false);
-
-  // deleteConversation post-condition guard: if confirm click does NOT remove row, must fail (not silent ok:true)
-  rowExists = true;
-  deleteConfirmBtn.click = () => {
-    deleteDialogOpen = false;
-    clickedLog.push('confirm_delete_stuck');
-  };
-  const dStuck = await dom.deleteConversation({ conversationId: 'abc1234567' });
-  assert.equal(dStuck.ok, false, 'delete must fail if conversation row remains after timeout');
-  assert.equal(dStuck.deleted, false);
-}
-
-async function waitForEvent(events, pred, timeoutMs = 2500) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const hit = events.find(pred);
-    if (hit) return hit;
-    await new Promise((r) => setTimeout(r, 40));
-  }
-  return events.find(pred) || null;
 }
 
 function createTurnHarness({ switchDelayMs = 0, pageErrorText = '', slowReplyMs = 0, slowReplyText = '' } = {}) {
@@ -474,11 +264,8 @@ function createTurnHarness({ switchDelayMs = 0, pageErrorText = '', slowReplyMs 
       taskBtn.attrs['aria-pressed'] = 'true';
       chatEditor.isConnected = false;
     };
-    if (switchDelayMs > 0) {
-      setTimeout(completeSwitch, switchDelayMs);
-    } else {
-      completeSwitch();
-    }
+    if (switchDelayMs > 0) setTimeout(completeSwitch, switchDelayMs);
+    else completeSwitch();
   };
 
   const sendBtn = makeElement('button');
@@ -531,13 +318,8 @@ function createTurnHarness({ switchDelayMs = 0, pageErrorText = '', slowReplyMs 
       body: makeElement('body'),
       createRange: () => ({ selectNodeContents() {}, collapse() {} }),
       execCommand(cmd, _ui, val) {
-        if (cmd === 'delete') {
-          activeEditor.innerText = '';
-          activeEditor.textContent = '';
-        } else if (cmd === 'insertText') {
-          activeEditor.innerText += String(val || '');
-          activeEditor.textContent += String(val || '');
-        }
+        if (cmd === 'delete') { activeEditor.innerText = ''; activeEditor.textContent = ''; }
+        else if (cmd === 'insertText') { activeEditor.innerText += String(val || ''); activeEditor.textContent += String(val || ''); }
         return true;
       },
       querySelectorAll(sel) {
@@ -546,15 +328,9 @@ function createTurnHarness({ switchDelayMs = 0, pageErrorText = '', slowReplyMs 
           return [activeEditor];
         }
         if (sel.includes('mat-button-toggle')) return [chatBtn, taskBtn];
-        if (sel.includes('aria-label*="发送"') || sel.includes('button.send-button')) {
-          return stopVisible ? [stopBtn] : [sendBtn];
-        }
-        if (sel.includes('aria-label*="Stop"') || sel.includes('aria-label*="停止"')) {
-          return stopVisible ? [stopBtn] : [];
-        }
-        if (sel.includes('model-response') && !sel.includes('mat-mdc-snack-bar')) {
-          return responses;
-        }
+        if (sel.includes('aria-label*="发送"') || sel.includes('button.send-button')) return stopVisible ? [stopBtn] : [sendBtn];
+        if (sel.includes('aria-label*="Stop"') || sel.includes('aria-label*="停止"')) return stopVisible ? [stopBtn] : [];
+        if (sel.includes('model-response') && !sel.includes('mat-mdc-snack-bar')) return responses;
         if (sel.includes('mat-mdc-snack-bar-label') && pageErrorText) {
           snackbar.textContent = pageErrorText;
           snackbar.innerText = pageErrorText;
@@ -572,56 +348,35 @@ function createTurnHarness({ switchDelayMs = 0, pageErrorText = '', slowReplyMs 
     KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
     InputEvent: function InputEvent(t) { this.type = t; },
     Event: function Event(t) { this.type = t; },
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    Date,
-    Promise,
+    setTimeout, clearTimeout, setInterval, clearInterval, Date, Promise,
   };
   vm.runInNewContext(source, context);
   return { events, listener, chatEditor, taskEditor, getSwitched: () => switchedToTask, getMode: () => modeActive };
 }
 
-// 4) Task-mode switch re-binds editor (even with async DOM swap) & rolled-back submission fails fast
+// 5) Task-mode switch re-binds editor & rolled-back submission fails fast
 async function testModeSwitchAndRollbackFailFast() {
-  // Case A: Chat -> Task async DOM swap (350ms > 220ms initial sleep) re-binds Task editor & fails fast on rollback
   const hA = createTurnHarness({ switchDelayMs: 350 });
   hA.listener(
     {
       type: 'BRIDGE_SEND_PROMPT',
-      payload: {
-        turnId: 'turn_rollback_1',
-        text: 'hello task mode',
-        preferredMode: 'task',
-        settleMs: 100,
-        turnTimeoutS: 60,
-        rollbackFailFastMs: 250,
-      },
+      payload: { turnId: 'turn_rollback_1', text: 'hello task mode', preferredMode: 'task', settleMs: 100, turnTimeoutS: 60, rollbackFailFastMs: 250 },
     },
     {},
     () => {},
   );
   const errEv = await waitForEvent(hA.events, (e) => e.type === 'TURN_ERROR' && e.turnId === 'turn_rollback_1', 2500);
   assert.equal(hA.getSwitched(), true, 'should click Task mode button and wait for async swap');
-  assert.equal(hA.taskEditor.innerText, 'hello task mode', 'prompt must be written into re-bound Task editor, not stale Chat editor');
+  assert.equal(hA.taskEditor.innerText, 'hello task mode', 'prompt must be written into re-bound Task editor');
   assert.equal(hA.chatEditor.innerText, '', 'stale Chat editor must not receive prompt text');
-  assert.ok(errEv, 'rolled-back submission must emit TURN_ERROR instead of hanging until turnTimeoutS');
+  assert.ok(errEv, 'rolled-back submission must emit TURN_ERROR instead of hanging');
   assert.equal(errEv.code, 'send_failed');
 
-  // Case B: Isolated context — Chinese "出了点问题" banner triggers upstream_error
   const hB = createTurnHarness({ pageErrorText: '出了点问题。请刷新并重试。' });
   hB.listener(
     {
       type: 'BRIDGE_SEND_PROMPT',
-      payload: {
-        turnId: 'turn_zh_err_2',
-        text: 'hello zh error',
-        preferredMode: 'keep',
-        settleMs: 100,
-        turnTimeoutS: 60,
-        rollbackFailFastMs: 250,
-      },
+      payload: { turnId: 'turn_zh_err_2', text: 'hello zh error', preferredMode: 'keep', settleMs: 100, turnTimeoutS: 60, rollbackFailFastMs: 250 },
     },
     {},
     () => {},
@@ -631,19 +386,11 @@ async function testModeSwitchAndRollbackFailFast() {
   assert.equal(zhErr.code, 'upstream_error');
   assert.ok(zhErr.error.includes('出了点问题'));
 
-  // Case C: rollbackFailFastMs: 0 explicitly disables fail-fast so slow replies succeed
   const hC = createTurnHarness({ slowReplyMs: 450, slowReplyText: 'slow answer ok' });
   hC.listener(
     {
       type: 'BRIDGE_SEND_PROMPT',
-      payload: {
-        turnId: 'turn_slow_ok_3',
-        text: 'hello slow',
-        preferredMode: 'keep',
-        settleMs: 100,
-        turnTimeoutS: 60,
-        rollbackFailFastMs: 0,
-      },
+      payload: { turnId: 'turn_slow_ok_3', text: 'hello slow', preferredMode: 'keep', settleMs: 100, turnTimeoutS: 60, rollbackFailFastMs: 0 },
     },
     {},
     () => {},
@@ -656,7 +403,7 @@ async function testModeSwitchAndRollbackFailFast() {
 (async () => {
   await testEarlyCancelBeforeSend();
   await testLateReflowBeforeTurnDone();
-  await testConversationLifecycleDom();
+  await testConversationLifecycleDom(source);
   await testModeSwitchAndRollbackFailFast();
 })().catch((err) => {
   console.error(err);

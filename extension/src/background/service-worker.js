@@ -347,5 +347,10 @@ if (chrome.commands && chrome.commands.onCommand) {
 
 // Gemini Web Local Bridge WebSocket client (preserves all Always Allow behavior above)
 if (typeof importScripts === 'function') {
-  importScripts('/src/shared/bridge-bootstrap.js', '/src/background/bridge-ws.js');
+  importScripts(
+    '/src/shared/bridge-bootstrap.js',
+    '/src/background/bridge-ws-usage.js',
+    '/src/background/bridge-ws-commands.js',
+    '/src/background/bridge-ws.js'
+  );
 }
