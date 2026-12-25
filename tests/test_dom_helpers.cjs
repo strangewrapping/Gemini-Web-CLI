@@ -208,9 +208,168 @@ async function testConversationLifecycleDom(source) {
   assert.equal(dStuck.deleted, false);
 }
 
+// 5) Stopping while a permission confirmation card is open must deny FIRST, then click Stop
+async function testStopDeniesPendingApprovalThenClicksStop(source) {
+  let listener = null;
+  let cardVisible = true;
+  let stopVisible = false;
+  const order = [];
+
+  const card = makeElement('remy-confirmation-card-v2');
+  // Hidden Chrome window: 0x0 bounding rect
+  card.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+  const allowBtn = makeElement('button');
+  allowBtn.innerText = '允许一次';
+  allowBtn.textContent = '允许一次';
+  allowBtn.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+  const denyBtn = makeElement('button');
+  denyBtn.innerText = '不允许';
+  denyBtn.textContent = '不允许';
+  denyBtn.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+  denyBtn.click = () => {
+    order.push('deny');
+    cardVisible = false;
+    setTimeout(() => { stopVisible = true; }, 80);
+  };
+  card.querySelectorAll = (sel) => (sel.includes('button') ? [allowBtn, denyBtn] : []);
+
+  const stopBtn = makeElement('button');
+  stopBtn.attrs['aria-label'] = '停止生成';
+  stopBtn.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+  stopBtn.click = () => {
+    order.push('stop');
+    stopVisible = false;
+  };
+
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        sendMessage: () => Promise.resolve(),
+      },
+    },
+    window: { getComputedStyle: (el) => el.style },
+    document: {
+      body: makeElement('body'),
+      querySelectorAll(sel) {
+        if (sel.includes('remy-confirmation-card-v2')) return cardVisible ? [card] : [];
+        if (sel.includes('aria-label*="Stop"') || sel.includes('aria-label*="停止"')) return stopVisible ? [stopBtn] : [];
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app/abc1234567', pathname: '/app/abc1234567' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    setTimeout, clearTimeout, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  assert.ok(listener);
+
+  const resp = await new Promise((resolve) => {
+    const keepOpen = listener({ type: 'BRIDGE_STOP_TURN' }, {}, resolve);
+    assert.equal(keepOpen, true, 'BRIDGE_STOP_TURN must respond asynchronously');
+  });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.deniedApproval, true, 'must deny pending approval card first');
+  assert.equal(resp.clickedStop, true, 'must click Stop button after denying approval');
+  assert.deepEqual(order, ['deny', 'stop'], 'deny must happen strictly before clicking Stop');
+}
+
+// 6) Hidden Chrome window (0x0 rects): CSS-visible Stop button must block premature TURN_DONE
+async function testHiddenWindowStopPreventsPrematureTurnDone(source) {
+  const events = [];
+  let listener = null;
+  let stopVisible = false;
+  let responses = [];
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.attrs['contenteditable'] = 'true';
+  const sendBtn = makeElement('button');
+  sendBtn.attrs['aria-label'] = '发送';
+
+  const stopBtn = makeElement('button');
+  stopBtn.attrs['aria-label'] = '停止生成';
+  stopBtn.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+
+  const respContainer = makeElement('model-response');
+  const msgContent = makeElement('message-content');
+  msgContent.parentElement = respContainer;
+  msgContent.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+  msgContent.childNodes = [{ nodeType: 3, nodeValue: '正在处理中...' }];
+  respContainer.querySelectorAll = (sel) => (sel.includes('message-content') ? [msgContent] : []);
+
+  let stopClearedAt = 0;
+  sendBtn.click = () => {
+    stopVisible = true;
+    responses = [respContainer];
+    // Stay silent with partial text for 300ms (> settleMs=60ms) while Stop is CSS-visible
+    setTimeout(() => {
+      msgContent.childNodes = [{ nodeType: 3, nodeValue: '正在处理中... 最终结果已完成' }];
+      stopVisible = false;
+      stopClearedAt = Date.now();
+    }, 300);
+  };
+
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        sendMessage(msg) {
+          if (msg && msg.type === 'BRIDGE_EVENT') events.push(Object.assign({ _ts: Date.now() }, msg.event));
+          return Promise.resolve();
+        },
+      },
+    },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'delete') { editor.innerText = ''; editor.textContent = ''; return true; }
+        if (cmd === 'insertText') { editor.innerText += val; editor.textContent += val; return true; }
+        return false;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('ql-editor')) return [editor];
+        if (sel.includes('aria-label*="发送"') || sel.includes('button.send-button')) return stopVisible ? [stopBtn] : [sendBtn];
+        if (sel.includes('aria-label*="Stop"') || sel.includes('aria-label*="停止"')) return stopVisible ? [stopBtn] : [];
+        if (sel.includes('model-response')) return responses;
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app', pathname: '/app' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    MutationObserver: class { observe() {} disconnect() {} },
+    setTimeout, clearTimeout, setInterval, clearInterval, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+
+  listener({ type: 'BRIDGE_SEND_PROMPT', payload: { turnId: 'turn_hidden_stop_1', text: 'run task', settleMs: 60 } }, {}, () => {});
+  const doneEv = await waitForEvent(events, (e) => e.type === 'TURN_DONE' && e.turnId === 'turn_hidden_stop_1', 3500);
+  assert.ok(doneEv, 'TURN_DONE must eventually fire after hidden Stop clears');
+  assert.ok(stopClearedAt > 0 && doneEv._ts >= stopClearedAt, 'TURN_DONE must NEVER fire while hidden Stop button is still CSS-visible');
+  assert.ok(doneEv.finalText.includes('最终结果已完成'), 'finalText must include text rendered right before Stop cleared');
+}
+
 module.exports = {
   loadBridgeDomSource,
   makeElement,
   waitForEvent,
   testConversationLifecycleDom,
+  testStopDeniesPendingApprovalThenClicksStop,
+  testHiddenWindowStopPreventsPrematureTurnDone,
 };

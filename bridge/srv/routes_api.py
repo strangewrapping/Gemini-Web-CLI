@@ -329,12 +329,15 @@ def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
             except Exception:
                 pass
         clicked = False
+        denied = False
         if ext is not None:
             try:
-                clicked = bool((await state.send_ext_request(ext, {"type": "STOP_TURN"}, timeout_s=5.0)).get("clickedStop"))
+                sr = await state.send_ext_request(ext, {"type": "STOP_TURN"}, timeout_s=8.0)
+                clicked = bool(sr.get("clickedStop"))
+                denied = bool(sr.get("deniedApproval"))
             except Exception:
                 pass
-        return JSONResponse({"ok": True, "clicked_stop": clicked})
+        return JSONResponse({"ok": True, "clicked_stop": clicked, "denied_approval": denied})
 
     @app.post("/api/debug/dom")
     async def api_debug_dom(request: Request) -> JSONResponse:

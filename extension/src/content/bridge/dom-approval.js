@@ -175,11 +175,83 @@
     return { ok: false, error: 'No matching confirmation button visible on page.' };
   }
 
+  let stopCleanupInFlight = null;
+
+  function clickStopButtonNow() {
+    const candidates = document.querySelectorAll(
+      'button[aria-label*="Stop" i], button[aria-label*="Cancel" i], button[aria-label*="停止"], button[aria-label*="取消"], button.stop, button.send-button, [data-test-id="stop-button"]'
+    );
+    for (const el of candidates) {
+      if (D.isStopButtonElement(el)) {
+        D.dispatchRealClick(el);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function stopTurnWithApprovalCleanup() {
+    if (D.state && D.state.activeTurn) {
+      D.state.activeTurn.cancel('Interrupted by user');
+    }
+    if (stopCleanupInFlight) {
+      return await stopCleanupInFlight;
+    }
+    stopCleanupInFlight = (async function () {
+      let deniedCount = 0;
+      let clickedStop = false;
+
+      // 1) If Gemini Web is blocked on one or more permission cards, deny them first
+      //    so the page does not stay stuck waiting for approval after aborting.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const cards = getVisibleConfirmationCards(document);
+        if (!cards.length) break;
+        const res = resolveConfirmationCard('deny');
+        if (!res || !res.ok) break;
+        deniedCount += 1;
+        await D.sleep(280);
+      }
+
+      // 2) After denying (or directly when no card is shown), wait briefly for the Stop button
+      //    to appear (Gemini often starts generating a follow-up right after a denial) and click it.
+      const stopWaitMs = deniedCount > 0 ? 1800 : 350;
+      const stopDeadline = Date.now() + stopWaitMs;
+      while (Date.now() <= stopDeadline) {
+        if (clickStopButtonNow()) {
+          clickedStop = true;
+          await D.sleep(220);
+          // Click once more if a second Stop button or trailing card appeared
+          if (getVisibleConfirmationCards(document).length) {
+            const extra = resolveConfirmationCard('deny');
+            if (extra && extra.ok) deniedCount += 1;
+            await D.sleep(220);
+          }
+          clickStopButtonNow();
+          break;
+        }
+        await D.sleep(100);
+      }
+
+      return {
+        ok: true,
+        deniedApproval: deniedCount > 0,
+        deniedCount: deniedCount,
+        clickedStop: clickedStop
+      };
+    })();
+    try {
+      return await stopCleanupInFlight;
+    } finally {
+      stopCleanupInFlight = null;
+    }
+  }
+
   Object.assign(D, {
     getVisibleConfirmationCards: getVisibleConfirmationCards,
     extractToolCardInfo: extractToolCardInfo,
     hasCardConfirmButtons: hasCardConfirmButtons,
     isCardPendingApproval: isCardPendingApproval,
-    resolveConfirmationCard: resolveConfirmationCard
+    resolveConfirmationCard: resolveConfirmationCard,
+    stopTurnWithApprovalCleanup: stopTurnWithApprovalCleanup
   });
 })(typeof globalThis !== 'undefined' ? globalThis : window);

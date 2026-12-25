@@ -217,7 +217,7 @@ class TuiSession:
                         pass
             try:
                 with httpx.Client(trust_env=False) as c:
-                    c.post(f"{self.base_url}/api/turn/stop", timeout=3.0)
+                    c.post(f"{self.base_url}/api/turn/stop", timeout=8.0)
             except Exception:
                 pass
 

@@ -95,6 +95,8 @@ def emit_settlement_and_hints(
     ans_md: str,
     total_elapsed: float,
     last_usage_meta: Optional[Dict[str, Any]],
+    *,
+    had_error: bool = False,
 ) -> None:
     ans_clean = ans_md.strip()
     if len(ans_clean) <= 160 and _REFUSAL_RE.search(ans_clean):
@@ -132,20 +134,25 @@ def emit_settlement_and_hints(
     tot_tok = int((last_usage_meta or {}).get("totalTokenCount") or (in_tok + out_tok))
     is_light = sess.cli_mod.get_ui_theme() == "light"
     is_en = get_language() == "en"
-    done_badge = " ✓ Done " if is_en else " ✓ 任务已完成 "
+    if had_error:
+        done_badge = " ⚠  Incomplete " if is_en else " ⚠  任务未完成 "
+    else:
+        done_badge = " ✓ Done " if is_en else " ✓ 任务已完成 "
     dur_lbl = dur_str if is_en else f"耗时 {dur_str}"
     tok_lbl = f"~{tot_tok:,} tok" if is_en else f"本轮 ~{tot_tok:,} tok"
     io_lbl = f"(in {in_tok:,} / out {out_tok:,})" if is_en else f"(入 {in_tok:,} / 出 {out_tok:,})"
     if is_light:
+        badge_ansi = "1;38;2;180;83;9;48;2;254;243;199" if had_error else "1;38;2;4;120;87;48;2;220;252;231"
         line = (
-            f"\033[1;38;2;4;120;87;48;2;220;252;231m{done_badge}\033[0m  "
+            f"\033[{badge_ansi}m{done_badge}\033[0m  "
             f"\033[1;38;2;24;24;27m{done_clock}\033[0m  \033[38;2;161;161;170m·\033[0m  "
             f"\033[1;38;2;37;99;235m{dur_lbl}\033[0m  \033[38;2;161;161;170m·\033[0m  "
             f"\033[1;38;2;190;24;93m{tok_lbl}\033[0m \033[38;2;100;100;110m{io_lbl}\033[0m"
         )
     else:
+        badge_ansi = "1;38;2;251;191;36;48;2;59;38;6" if had_error else "1;38;2;74;222;128;48;2;12;41;32"
         line = (
-            f"\033[1;38;2;74;222;128;48;2;12;41;32m{done_badge}\033[0m  "
+            f"\033[{badge_ansi}m{done_badge}\033[0m  "
             f"\033[1;38;2;248;250;252m{done_clock}\033[0m  \033[38;2;100;116;139m·\033[0m  "
             f"\033[1;38;2;56;189;248m{dur_lbl}\033[0m  \033[38;2;100;116;139m·\033[0m  "
             f"\033[1;38;2;244;114;182m{tok_lbl}\033[0m \033[38;2;148;163;184m{io_lbl}\033[0m"

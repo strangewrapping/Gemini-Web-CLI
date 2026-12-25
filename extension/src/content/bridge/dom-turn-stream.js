@@ -164,6 +164,7 @@
 
         const spinning = D.hasActiveToolOrThinkingSpinner(targetResp);
         if (stopVisible || activeCards.length > 0 || spinning) seenActivity = true;
+        if (stopVisible) lastChangeAt = Date.now();
 
         if (activeCards.length > 0 || (spinning && targetResp && targetResp.querySelector('tool-call-card, remy-confirmation-card-v2'))) {
           emitStage('tool_call', 'Gemini Web is invoking an MCP tool...');
@@ -230,6 +231,13 @@
         const idleMs = Date.now() - lastChangeAt;
         const elapsed = Date.now() - startedAt;
         const sinceConfirmMs = lastConfirmClickAt ? (Date.now() - lastConfirmClickAt) : 999999;
+        let hasRunningToolCard = false;
+        reportedCards.forEach(function (rec, cardEl) {
+          if (cardEl && cardEl.isConnected && (rec.status === 'running' || rec.status === 'pending_approval' || rec.status === 'blocked_readonly')) {
+            hasRunningToolCard = true;
+          }
+        });
+        const spinnerBlocksDone = spinning && idleMs < 15000;
         const isConfirmPromptOnly = !!(
           lastText && lastText.length < 480 &&
           (/let gemini use\s+\*\*/i.test(lastText) ||
@@ -238,8 +246,8 @@
         );
         const hasResponseContent = !!((lastText && !isConfirmPromptOnly) || (targetResp && targetResp.querySelector('img')));
 
-        if (!stopVisible && activeCards.length === 0 && sinceConfirmMs >= 6000 &&
-            (seenActivity || elapsed > 4000) && hasResponseContent && idleMs >= settleMs) {
+        if (!stopVisible && activeCards.length === 0 && !hasRunningToolCard && !spinnerBlocksDone &&
+            sinceConfirmMs >= 6000 && (seenActivity || elapsed > 4000) && hasResponseContent && idleMs >= settleMs) {
           finish(null, lastText);
         } else if (
           rollbackFailFastMs > 0 && !stopVisible && !spinning && activeCards.length === 0 &&
