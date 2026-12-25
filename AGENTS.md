@@ -4,8 +4,8 @@ Local loopback bridge (`127.0.0.1:18765`) connecting Gemini Web (`gemini.google.
 
 ## Architecture Map
 
-- `bridge/cli.py` — CLI entry point & non-interactive `-p` / `--json` / `--target` runner
-- `bridge/tui_app.py` *(splitting → `bridge/tui/`)* — Full-screen `prompt_toolkit` TUI
+- `bridge/cli.py` *(splitting → `bridge/cli_*.py`)* — CLI entry point & non-interactive `-p` / `--json` / `--target` runner
+- `bridge/tui/` — Full-screen `prompt_toolkit` TUI (`app`, `bars`, `clipboard`, `code_cards`, `commands`, `keybindings`, `poller`, `retheme`, `stream_worker`, `transcript`)
 - `bridge/server.py` *(splitting → `bridge/server/`)* — FastAPI bridge, extension WS, session/usage/handoff
 - `bridge/features/` — Modular slash commands (`/cd`, `/plan`, `/goal`, `/review`, `/rewind`, `/update`)
 - `bridge/protocols/openai_chat.py` — Local OpenAI `/v1/chat/completions` & `/v1/models` adapter
