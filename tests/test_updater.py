@@ -185,6 +185,7 @@ def test_run_safe_update_refuses_dirty_tree_and_handles_clean_ff(tmp_path: Path)
 
 def test_api_health_state_and_update_check_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(srv, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setitem(srv.state.config, "check_updates", True)
     monkeypatch.delenv("GWB_NO_UPDATE_CHECK", raising=False)
     (tmp_path / "logs").mkdir(parents=True)
     (tmp_path / "logs" / "update_check.json").write_text(

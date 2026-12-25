@@ -13,12 +13,19 @@ OPTIONS_HTML = ROOT / "extension" / "src" / "options" / "options.html"
 OPTIONS_JS = ROOT / "extension" / "src" / "options" / "options.js"
 BRIDGE_HTML = ROOT / "bridge" / "static" / "index.html"
 BRIDGE_JS = ROOT / "bridge" / "static" / "app.js"
+BRIDGE_DOM_SCRIPTS = sorted((ROOT / "extension" / "src" / "content" / "bridge").glob("*.js")) + [
+    ROOT / "extension" / "src" / "content" / "bridge-dom.js",
+    ROOT / "extension" / "src" / "background" / "bridge-ws-usage.js",
+    ROOT / "extension" / "src" / "background" / "bridge-ws-commands.js",
+    ROOT / "extension" / "src" / "background" / "bridge-ws.js",
+    ROOT / "extension" / "src" / "background" / "service-worker.js",
+]
 
 
 @pytest.mark.parametrize(
     "js_path",
-    [I18N_JS, POPUP_JS, OPTIONS_JS, BRIDGE_JS],
-    ids=["i18n.js", "popup.js", "options.js", "app.js"],
+    [I18N_JS, POPUP_JS, OPTIONS_JS, BRIDGE_JS, *BRIDGE_DOM_SCRIPTS],
+    ids=lambda p: p.name,
 )
 def test_js_syntax_with_node_check(js_path: Path):
     res = subprocess.run(
@@ -107,8 +114,8 @@ def test_html_pages_load_shared_i18n_and_default_english():
 
 def test_companion_web_ui_defaults_to_zh_with_en_toggle():
     bridge_html = BRIDGE_HTML.read_text(encoding="utf-8")
-    assert '<html lang="en">' in bridge_html
-    assert "<title>Gemini Web Bridge</title>" in bridge_html
+    assert 'lang="zh-CN"' in bridge_html
+    assert 'id="btnLangToggle"' in bridge_html
 
     bridge_js = BRIDGE_JS.read_text(encoding="utf-8")
     assert "let lang = localStorage.getItem('gwb_lang') || 'zh';" in bridge_js

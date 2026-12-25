@@ -1,0 +1,196 @@
+"""Per-turn UI helpers: single-line tool rows, refusal diagnostics, settlement footer, LSM watcher."""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from bridge.gemini_sse import estimate_tokens
+from bridge.i18n import get_language
+
+_REFUSAL_RE = re.compile(
+    r"(?:我只是一个(?:文本\s*AI|语言模型).{0,24}(?:没法帮到你|无法满足|不具备这方面的)"
+    r"|我无法提供这方面的帮助.{0,20}语言模型"
+    r"|I'm (?:just )?a (?:text-based AI|language model).{0,40}(?:can't help|outside of my capabilities))",
+    re.IGNORECASE,
+)
+
+
+def record_thought_steps(thought_buf: str) -> List[str]:
+    seen: set[str] = set()
+    steps: List[str] = []
+    for raw_ln in thought_buf.splitlines():
+        ln = raw_ln.strip()
+        if not ln or re.match(r"^thinking(\s+it\s+through)?\.{0,3}$", ln, re.IGNORECASE):
+            continue
+        if ln not in seen:
+            seen.add(ln)
+            steps.append(ln)
+    return steps
+
+
+def emit_tool_event(sess: Any, b_ev: Dict[str, Any], started_at: float, emitted_tool_keys: set[str]) -> None:
+    status = str(b_ev.get("status") or "running")
+    tool_id = str(b_ev.get("toolId") or "t1")
+    app_name = str(b_ev.get("appName") or "Local Shell Mcp")
+    tool_name = str(b_ev.get("toolName") or "MCP Tool")
+    detail = str(b_ev.get("detail") or "").strip()
+    ev_key = f"{tool_id}|{status}|{tool_name}|{detail[:60]}"
+    if ev_key in emitted_tool_keys:
+        return
+    emitted_tool_keys.add(ev_key)
+
+    t_bid = f"tool_{int(started_at * 1000)}_{tool_id}"
+    is_lt = sess.cli_mod.get_ui_theme() == "light"
+    is_en = get_language() == "en"
+    c_dim = "38;2;113;113;122" if is_lt else "38;2;148;163;184"
+    c_hi = "1;38;2;24;24;27" if is_lt else "1;38;2;248;250;252"
+    short_detail = f"  \033[{c_dim}m{detail[:84]}\033[0m" if detail else ""
+
+    if status == "pending_approval":
+        sess.pending_approval.update({"active": True, "toolName": tool_name, "appName": app_name, "detail": detail})
+        if is_lt:
+            ap_hdr = "\033[1;38;2;180;83;9;48;2;254;243;199m ⚠  Approve \033[0m" if is_en else "\033[1;38;2;180;83;9;48;2;254;243;199m ⚠  等待确认 \033[0m"
+            ap_keys = "  \033[1;38;2;4;120;87m[y]允许一次\033[0m \033[38;2;113;113;122m/\033[0m \033[1;38;2;37;99;235m[a]始终允许\033[0m \033[38;2;113;113;122m/\033[0m \033[1;38;2;220;38;38m[n]拒绝\033[0m"
+        else:
+            ap_hdr = "\033[1;38;2;251;191;36;48;2;59;38;6m ⚠  Approve \033[0m" if is_en else "\033[1;38;2;251;191;36;48;2;59;38;6m ⚠  等待确认 \033[0m"
+            ap_keys = "  \033[1;38;2;74;222;128m[y]允许一次\033[0m \033[38;2;100;116;139m/\033[0m \033[1;38;2;56;189;248m[a]始终允许\033[0m \033[38;2;100;116;139m/\033[0m \033[1;38;2;248;113;113m[n]拒绝\033[0m"
+        sess.transcript.upsert_block(t_bid, [f"  {ap_hdr}  \033[{c_hi}m{tool_name}\033[0m{short_detail}{ap_keys}"])
+        with sess.busy_lock:
+            sess.busy_state["phase"] = "等待审批"
+            sess.busy_state["detail"] = f"{tool_name} (按 y允许一次 / a始终允许 / n拒绝)"
+    elif status == "blocked_readonly":
+        sess.pending_approval.update({"active": True, "toolName": tool_name, "appName": app_name, "detail": detail})
+        c_ro = "1;38;2;37;99;235" if is_lt else "1;38;2;56;189;248"
+        sess.transcript.upsert_block(
+            t_bid,
+            [f"  \033[{c_ro}m🔒 只读拦截\033[0m  \033[{c_hi}m{tool_name}\033[0m{short_detail}  \033[{c_dim}m([n]拒绝 / [y]临时允许)\033[0m"],
+        )
+        with sess.busy_lock:
+            sess.busy_state["phase"] = "只读拦截"
+            sess.busy_state["detail"] = f"{tool_name} (按 n拒绝 / y临时允许)"
+    elif status == "done":
+        if sess.pending_approval.get("active") and sess.pending_approval.get("toolName") == tool_name:
+            sess.pending_approval["active"] = False
+        c_ok = "38;2;4;120;87" if is_lt else "38;2;74;222;128"
+        sess.transcript.upsert_block(t_bid, [f"  \033[{c_ok}m✓\033[0m  \033[{c_dim}m{tool_name}\033[0m{short_detail}"])
+    else:
+        if sess.pending_approval.get("active") and sess.pending_approval.get("toolName") == tool_name:
+            sess.pending_approval["active"] = False
+        c_run = "38;2;37;99;235" if is_lt else "38;2;56;189;248"
+        run_lbl = "running…" if is_en else "执行中…"
+        sess.transcript.upsert_block(t_bid, [f"  \033[{c_run}m⚙  \033[{c_hi}m{tool_name}\033[0m  \033[{c_dim}m{run_lbl}\033[0m{short_detail}"])
+        with sess.busy_lock:
+            sess.busy_state["phase"] = "Tool"
+            sess.busy_state["detail"] = f"{tool_name}" + (f" · {detail[:48]}" if detail else "")
+    sess.invalidate()
+
+
+def emit_settlement_and_hints(
+    sess: Any,
+    prepared: str,
+    ans_md: str,
+    total_elapsed: float,
+    last_usage_meta: Optional[Dict[str, Any]],
+) -> None:
+    ans_clean = ans_md.strip()
+    if len(ans_clean) <= 160 and _REFUSAL_RE.search(ans_clean):
+        is_lt = sess.cli_mod.get_ui_theme() == "light"
+        is_en = get_language() == "en"
+        w_col = "38;2;180;83;9" if is_lt else "38;2;251;191;36"
+        m_col = "38;2;82;82;91" if is_lt else "38;2;148;163;184"
+        if is_en:
+            tip = (
+                f"\033[1;{w_col}m  ⚠  Gemini Web fallback detected\033[0m "
+                f"\033[{m_col}m(Google backend refusal or ~5m Neon High timeout — not a bridge disconnect). "
+                f"Try /clear to reset long-chat inertia, or /think medium.\033[0m"
+            )
+        else:
+            extra_t = (
+                f"（本轮耗时 {int(total_elapsed)}s，疑似触及 Neon 高思考 5 分钟上限或安全词拦截）"
+                if total_elapsed >= 120
+                else "（Google 网页端模型兜底拒答，并非桥接断连）"
+            )
+            tip = (
+                f"\033[1;{w_col}m  ⚠  触发了 Gemini 网页端官方兜底拒答\033[0m "
+                f"\033[{m_col}m{extra_t}。建议输入 /clear 开全新对话摆脱旧上下文拒答惯性，或 /think medium 避免高思考超时。\033[0m"
+            )
+        sess.transcript.append_ansi_lines("")
+        sess.transcript.append_ansi_lines(tip)
+
+    if total_elapsed >= 60.0:
+        mins = int(total_elapsed // 60)
+        dur_str = f"{mins}m{total_elapsed - mins * 60:.1f}s"
+    else:
+        dur_str = f"{total_elapsed:.1f}s"
+    done_clock = time.strftime("%H:%M:%S")
+    in_tok = int((last_usage_meta or {}).get("promptTokenCount") or estimate_tokens(prepared))
+    out_tok = int((last_usage_meta or {}).get("candidatesTokenCount") or estimate_tokens(ans_md))
+    tot_tok = int((last_usage_meta or {}).get("totalTokenCount") or (in_tok + out_tok))
+    is_light = sess.cli_mod.get_ui_theme() == "light"
+    is_en = get_language() == "en"
+    done_badge = " ✓ Done " if is_en else " ✓ 任务已完成 "
+    dur_lbl = dur_str if is_en else f"耗时 {dur_str}"
+    tok_lbl = f"~{tot_tok:,} tok" if is_en else f"本轮 ~{tot_tok:,} tok"
+    io_lbl = f"(in {in_tok:,} / out {out_tok:,})" if is_en else f"(入 {in_tok:,} / 出 {out_tok:,})"
+    if is_light:
+        line = (
+            f"\033[1;38;2;4;120;87;48;2;220;252;231m{done_badge}\033[0m  "
+            f"\033[1;38;2;24;24;27m{done_clock}\033[0m  \033[38;2;161;161;170m·\033[0m  "
+            f"\033[1;38;2;37;99;235m{dur_lbl}\033[0m  \033[38;2;161;161;170m·\033[0m  "
+            f"\033[1;38;2;190;24;93m{tok_lbl}\033[0m \033[38;2;100;100;110m{io_lbl}\033[0m"
+        )
+    else:
+        line = (
+            f"\033[1;38;2;74;222;128;48;2;12;41;32m{done_badge}\033[0m  "
+            f"\033[1;38;2;248;250;252m{done_clock}\033[0m  \033[38;2;100;116;139m·\033[0m  "
+            f"\033[1;38;2;56;189;248m{dur_lbl}\033[0m  \033[38;2;100;116;139m·\033[0m  "
+            f"\033[1;38;2;244;114;182m{tok_lbl}\033[0m \033[38;2;148;163;184m{io_lbl}\033[0m"
+        )
+    sess.transcript.append_ansi_lines("")
+    sess.transcript.append_ansi_lines(line)
+    sess.transcript.append_ansi_lines("")
+
+
+def start_lsm_status_watcher(sess: Any, stop_ev: threading.Event) -> None:
+    """Update bottom status bar (never transcript) when standalone LSM executes calls."""
+    lsm_log = Path(r"D:\LSM-Standalone\logs\lsm.err.log")
+    if not lsm_log.is_file():
+        return
+
+    def _watch() -> None:
+        call_count = 0
+        try:
+            pos = lsm_log.stat().st_size
+        except Exception:
+            return
+        while not stop_ev.wait(0.35):
+            try:
+                sz = lsm_log.stat().st_size
+                if sz < pos:
+                    pos = 0
+                if sz <= pos:
+                    continue
+                with lsm_log.open("r", encoding="utf-8", errors="replace") as fh:
+                    fh.seek(pos)
+                    chunk = fh.read()
+                    pos = fh.tell()
+                for raw_l in chunk.splitlines():
+                    if "Processing request of type CallToolRequest" in raw_l:
+                        call_count += 1
+                        with sess.busy_lock:
+                            sess.busy_state["phase"] = "Tool"
+                            sess.busy_state["detail"] = f"Local Shell Mcp #{call_count}"
+                        sess.invalidate()
+                    elif "Processing request of type ListToolsRequest" in raw_l and call_count == 0:
+                        with sess.busy_lock:
+                            if sess.busy_state["phase"] in {"", "Working", "Thinking"}:
+                                sess.busy_state["detail"] = "Local Shell Mcp connected"
+                        sess.invalidate()
+            except Exception:
+                continue
+
+    threading.Thread(target=_watch, daemon=True).start()

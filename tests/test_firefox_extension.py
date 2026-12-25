@@ -13,6 +13,8 @@ EXT_DIR = ROOT / "extension"
 MANIFEST_CHROME = EXT_DIR / "manifest.json"
 MANIFEST_FIREFOX = EXT_DIR / "manifest.firefox.json"
 SERVICE_WORKER = EXT_DIR / "src" / "background" / "service-worker.js"
+BRIDGE_WS_USAGE = EXT_DIR / "src" / "background" / "bridge-ws-usage.js"
+BRIDGE_WS_COMMANDS = EXT_DIR / "src" / "background" / "bridge-ws-commands.js"
 BRIDGE_WS = EXT_DIR / "src" / "background" / "bridge-ws.js"
 BUILD_SCRIPT = ROOT / "scripts" / "build-firefox-ext.sh"
 GITIGNORE = ROOT / ".gitignore"
@@ -36,6 +38,8 @@ def test_firefox_manifest_structure():
         "src/shared/config.js",
         "src/shared/bridge-bootstrap.js",
         "src/background/service-worker.js",
+        "src/background/bridge-ws-usage.js",
+        "src/background/bridge-ws-commands.js",
         "src/background/bridge-ws.js",
     ]
 
@@ -68,7 +72,7 @@ def test_import_scripts_are_guarded():
 
 
 def test_background_js_syntax():
-    for js_path in (SERVICE_WORKER, BRIDGE_WS):
+    for js_path in (SERVICE_WORKER, BRIDGE_WS_USAGE, BRIDGE_WS_COMMANDS, BRIDGE_WS):
         res = subprocess.run(
             ["node", "--check", str(js_path)],
             capture_output=True,

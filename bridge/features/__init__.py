@@ -70,7 +70,6 @@ def get_v11_slash_commands():
         ("/commands", t("cmd.commands")),
         ("/reload", t("cmd.reload")),
         ("/update", t("cmd.update")),
-        ("/lsm", t("cmd.lsm")),
     ]
 
 

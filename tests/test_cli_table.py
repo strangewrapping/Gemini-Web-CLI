@@ -30,10 +30,10 @@ def test_cjk_markdown_table_renders_aligned_within_terminal_width():
     assert len(widths) == 1, f"Table rows are misaligned! Observed widths: {widths}"
     table_width = widths.pop()
     assert 40 <= table_width <= 100
-    # Horizontal divider borders present (no vertical │ bars) and raw Markdown pipes are gone
-    assert plain_lines[0].strip().startswith("─") and plain_lines[0].strip().endswith("─")
-    assert plain_lines[-1].strip().startswith("─") and plain_lines[-1].strip().endswith("─")
-    assert "│" not in "\n".join(plain_lines)
+    # Rounded box borders present and raw Markdown pipes are gone
+    assert plain_lines[0].strip().startswith("╭") and plain_lines[0].strip().endswith("╮")
+    assert plain_lines[-1].strip().startswith("╰") and plain_lines[-1].strip().endswith("╯")
+    assert "| --- |" not in "\n".join(plain_lines)
     joined = "\n".join(plain_lines)
     assert "项目与链接" in joined
     assert "Vibe Coder" in joined
@@ -67,12 +67,12 @@ def test_stream_renderer_and_replay_renderer_both_format_tables(monkeypatch):
         renderer.emit_answer(SAMPLE_TABLE_MD[i : i + 17])
     renderer.flush()
     streamed = buf.getvalue()
-    assert "────────" in streamed and "│" not in streamed
+    assert "╭────────" in streamed and "╰────────" in streamed
     assert "管道符" in streamed and "不应误触发表格" in streamed
 
-    # Replay renderer (used by Ctrl+T / history) must also render aligned horizontal-divider table
+    # Replay renderer (used by Ctrl+T / history) must also render aligned rounded table
     replay_lines = cli._render_answer_lines_ansi(SAMPLE_TABLE_MD)
     replay_joined = "\n".join(cli._ANSI_STRIP_RE.sub("", ln) for ln in replay_lines)
-    assert "────────" in replay_joined and "│" not in replay_joined
+    assert "╭────────" in replay_joined and "╰────────" in replay_joined
     assert "以下是整理结果：" in replay_joined
     assert "不应误触发表格" in replay_joined

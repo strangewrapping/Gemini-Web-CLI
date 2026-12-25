@@ -1,0 +1,274 @@
+/*
+ * Gemini Web Local Bridge — Turn execution orchestration (preflight, mode switch, submit, finalize).
+ */
+(function (root) {
+  'use strict';
+
+  const D = root.__GWB_DOM__ = root.__GWB_DOM__ || {};
+
+  async function runTurn(payload) {
+    const turnId = payload.turnId;
+    const text = payload.text || '';
+    const images = Array.isArray(payload.images) ? payload.images : [];
+    const prefixConfig = payload.prefixConfig || null;
+    const settleMs = Number(payload.settleMs) || 1000;
+    const timeoutMs = (Number(payload.turnTimeoutS) || 600) * 1000;
+    const minCapturePx = Number(payload.minCapturePx) || 128;
+
+    if (D.state.activeTurn) {
+      D.state.activeTurn.cancel('Turn cancelled by newer request');
+    }
+
+    const turnState = {
+      turnId: turnId,
+      cancelled: false,
+      terminalEmitted: false,
+      promptSubmitted: false,
+      editor: null,
+      cleanup: null,
+      emitError: function (code, error) {
+        if (this.terminalEmitted) return;
+        this.terminalEmitted = true;
+        D.sendBridgeEvent({
+          type: 'TURN_ERROR',
+          turnId: this.turnId,
+          code: code || 'turn_error',
+          dispatchPhase: this.promptSubmitted ? 'failed_after_submit' : 'preflight_rejected',
+          error: String(error || 'Unknown error')
+        });
+      },
+      cancel: function (reason) {
+        if (this.cancelled) return;
+        this.cancelled = true;
+        if (!this.promptSubmitted && this.editor) {
+          try { D.clearEditor(this.editor); } catch (e) {}
+        }
+        if (this.cleanup) {
+          try { this.cleanup(); } catch (e) {}
+        }
+        this.emitError('interrupted', reason || 'Interrupted by user');
+      }
+    };
+    D.state.activeTurn = turnState;
+
+    try {
+      if (payload.newChat) {
+        await D.openNewChat();
+        if (turnState.cancelled) return;
+        await D.sleep(500);
+        if (turnState.cancelled) return;
+      }
+
+      let editor = D.findEditor();
+      if (!editor) {
+        if (!turnState.cancelled) {
+          turnState.emitError('no_editor', 'Could not find Gemini composer editor on page. Ensure you are signed into https://gemini.google.com/app.');
+        }
+        return;
+      }
+      turnState.editor = editor;
+      if (turnState.cancelled) return;
+
+      if (payload.guardedMcp) {
+        if (D.normText(editor.innerText || '')) {
+          turnState.emitError('composer_dirty', 'Gemini composer contains an unsent user draft; refusing to overwrite on guarded turn.');
+          return;
+        }
+        const composerRoot = editor.closest('form, .input-area-container, rich-textarea, [class*="input-area"]') || editor.parentElement;
+        if (payload.disallowAttachments && composerRoot) {
+          const att = composerRoot.querySelector('img[src^="blob:"], img[src^="data:"], video[src^="blob:"], video[src^="data:"], [data-test-id*="attachment"], .file-preview, .attachment-chip');
+          if (att) {
+            turnState.emitError('composer_dirty', 'Gemini composer contains pre-existing attachments on text-only guarded turn.');
+            return;
+          }
+        }
+        if (!(prefixConfig && prefixConfig.apply)) {
+          const chip = editor.querySelector('[contenteditable="false"], .mention-chip, [data-test-id*="extension-chip"]');
+          if (chip) {
+            turnState.emitError('composer_dirty', 'Gemini composer contains a leftover tool chip on non-MCP guarded turn.');
+            return;
+          }
+        }
+      }
+
+      const existingResponses = D.getResponseContainers();
+      const beforeRespCount = existingResponses.length;
+      const lastBeforeResp = beforeRespCount ? existingResponses[beforeRespCount - 1] : null;
+      const existingUserTurns = D.countExistingUserTurns();
+
+      const isFreshLanding = /^\/(?:u\/\d+\/)?app\/?$/.test((location && location.pathname) || '');
+      if (isFreshLanding && existingUserTurns === 0 && payload.preferredMode && payload.preferredMode !== 'keep') {
+        const want = String(payload.preferredMode).toLowerCase();
+        if ((want === 'task' || want === 'chat') && D.getActiveChatMode().toLowerCase() !== want) {
+          const modeBtns = D.findChatModeButtons();
+          const modeEl = want === 'task' ? modeBtns.task : modeBtns.chat;
+          if (modeEl && !turnState.cancelled) {
+            const previousEditor = editor;
+            D.dispatchRealClick(modeEl);
+            await D.sleep(220);
+            const rebindDeadline = Date.now() + 3500;
+            const isUsableEditor = function (el) { return !!(el && (!el.getAttribute || el.getAttribute('aria-disabled') !== 'true')); };
+            let freshEditor = null;
+            while (Date.now() < rebindDeadline && !turnState.cancelled) {
+              const switchErr = D.detectComposerOrPageError(null);
+              if (switchErr) { turnState.emitError(switchErr.code, switchErr.error); return; }
+              const candidate = D.findEditor();
+              if (isUsableEditor(candidate) && (candidate !== previousEditor || D.getActiveChatMode().toLowerCase() === want)) {
+                freshEditor = candidate;
+                break;
+              }
+              await D.sleep(150);
+            }
+            if (turnState.cancelled) return;
+            if (!freshEditor) {
+              const fallbackCandidate = D.findEditor();
+              if (isUsableEditor(fallbackCandidate)) freshEditor = fallbackCandidate;
+            }
+            if (!freshEditor) {
+              const switchErr = D.detectComposerOrPageError(null);
+              turnState.emitError(
+                switchErr ? switchErr.code : 'no_editor',
+                switchErr ? switchErr.error : ('Gemini composer disappeared after switching to ' + want + ' mode. Refresh the page and try again.')
+              );
+              return;
+            }
+            editor = freshEditor;
+            turnState.editor = editor;
+          }
+        }
+      }
+      if (turnState.cancelled) return;
+
+      if (images.length) {
+        const attachedOk = await D.attachImages(editor, images, turnId, turnState);
+        if (turnState.cancelled) return;
+        if (!attachedOk) {
+          turnState.emitError('attachment_failed', 'Failed to attach media file(s) to Gemini composer (upload did not complete before timeout).');
+          return;
+        }
+      }
+
+      if (turnState.cancelled) return;
+      D.clearEditor(editor);
+      if (prefixConfig && prefixConfig.apply) {
+        await D.injectMcpChipPrefix(editor, prefixConfig, turnId);
+        if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
+        if (prefixConfig.extra_prefix && (prefixConfig.extra_prefix_scope === 'always' || existingUserTurns === 0)) {
+          D.insertTextAtCursor(editor, prefixConfig.extra_prefix + '\n');
+        }
+      }
+
+      if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
+      if (text) D.insertTextAtCursor(editor, text);
+      if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
+      if (text && !(editor.innerText || '').trim()) {
+        turnState.emitError('input_failed', 'Could not enter the prompt into the Gemini composer.');
+        return;
+      }
+
+      await D.sleep(60);
+      if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
+      D.sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'sending' });
+
+      const turnHasVideo = images.some(function (im) { return String((im && im.mimeType) || '').toLowerCase().startsWith('video/'); });
+      let sent = false;
+      const sendDeadline = Date.now() + (turnHasVideo ? 35000 : 5000);
+      while (Date.now() < sendDeadline) {
+        if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
+        if (turnHasVideo && D.hasUploadSpinner(editor)) { await D.sleep(250); continue; }
+        const sendBtn = D.findSendButton();
+        if (sendBtn) {
+          if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
+          turnState.promptSubmitted = true;
+          D.dispatchRealClick(sendBtn);
+          sent = true;
+          break;
+        }
+        await D.sleep(150);
+      }
+      if (turnState.cancelled) {
+        if (!turnState.promptSubmitted) { try { D.clearEditor(editor); } catch (e) {} }
+        return;
+      }
+      if (!sent) {
+        turnState.promptSubmitted = true;
+        editor.focus();
+        editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+        await D.sleep(800);
+        if (turnState.cancelled) return;
+        if (!D.isStopButtonVisible() && D.getResponseContainers().length <= beforeRespCount && D.countExistingUserTurns() <= existingUserTurns) {
+          turnState.emitError('send_failed', 'Could not submit prompt (Send button stayed disabled — please restore the Gemini browser window from minimized/hidden state).');
+          return;
+        }
+      } else {
+        const ackDeadline = Date.now() + 6000;
+        while (Date.now() < ackDeadline && !turnState.cancelled && !D.isStopButtonVisible() &&
+               D.getResponseContainers().length <= beforeRespCount && D.countExistingUserTurns() <= existingUserTurns) {
+          await D.sleep(250);
+        }
+        if (turnState.cancelled) return;
+        if (!D.isStopButtonVisible() && D.getResponseContainers().length <= beforeRespCount && D.countExistingUserTurns() <= existingUserTurns) {
+          turnState.emitError('send_failed', 'Gemini did not accept the submitted prompt. Check the page and try again.');
+          return;
+        }
+      }
+
+      if (turnState.cancelled) return;
+      if (payload.permissionMode && /^(readonly|ask|auto)$/i.test(String(payload.permissionMode))) {
+        D.state.currentPermissionMode = String(payload.permissionMode).toLowerCase();
+      }
+
+      const rawFailFast = payload.rollbackFailFastMs;
+      const rollbackFailFastMs = (rawFailFast === 0 || rawFailFast === false) ? 0 : Math.max(100, Number(rawFailFast) || 20000);
+      const streamRes = await D.streamTurnResponse({
+        turnId: turnId,
+        turnState: turnState,
+        beforeRespCount: beforeRespCount,
+        lastBeforeResp: lastBeforeResp,
+        existingUserTurns: existingUserTurns,
+        settleMs: settleMs,
+        timeoutMs: timeoutMs,
+        rollbackFailFastMs: rollbackFailFastMs
+      });
+
+      if (turnState.cancelled) return;
+      const targetResp = streamRes.targetResp;
+      let lastText = streamRes.lastText;
+
+      const outputImages = await D.captureResponseImages(targetResp, minCapturePx);
+      if (outputImages.length) {
+        D.sendBridgeEvent({ type: 'OUTPUT_IMAGES', turnId: turnId, images: outputImages });
+      }
+
+      if (targetResp && !turnState.cancelled) {
+        const freshMd = D.extractResponseMarkdown(targetResp);
+        if (freshMd && freshMd !== lastText) {
+          const extraDelta = D.computeMarkdownDelta(lastText, freshMd);
+          if (extraDelta) D.sendBridgeEvent({ type: 'STREAM_DELTA', turnId: turnId, delta: extraDelta, fullText: freshMd });
+          lastText = freshMd;
+        } else if (!lastText) {
+          lastText = freshMd || D.normText(targetResp.innerText || '');
+        }
+      }
+      if (turnState.cancelled) return;
+      turnState.terminalEmitted = true;
+      D.sendBridgeEvent({
+        type: 'TURN_DONE',
+        turnId: turnId,
+        finalText: lastText,
+        toolCards: streamRes.toolCardCount,
+        sourceChipsCount: D.countSourceChips(targetResp),
+        url: location.href,
+        activeModel: D.getActiveModelLabel()
+      });
+    } catch (err) {
+      if (!turnState.cancelled) {
+        turnState.emitError((err && err.code) || 'turn_error', String(err && err.message || err));
+      }
+    } finally {
+      if (D.state.activeTurn === turnState) D.state.activeTurn = null;
+    }
+  }
+
+  D.runTurn = runTurn;
+})(typeof globalThis !== 'undefined' ? globalThis : window);

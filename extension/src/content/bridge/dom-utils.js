@@ -1,0 +1,280 @@
+/*
+ * Gemini Web Local Bridge — Core DOM utilities, editor discovery, spinners, and page errors.
+ */
+(function (root) {
+  'use strict';
+
+  const D = root.__GWB_DOM__ = root.__GWB_DOM__ || {};
+  D.state = D.state || {
+    activeTurn: null,
+    lastQuotaBannerText: '',
+    currentPermissionMode: 'ask'
+  };
+
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  function normText(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function isCssVisible(el) {
+    if (!el || !el.isConnected) return false;
+    for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+      const style = window.getComputedStyle(cur);
+      if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' ||
+          cur.hidden || cur.getAttribute('aria-hidden') === 'true') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function isReallyVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (!isCssVisible(el)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function sendBridgeEvent(event) {
+    try {
+      const p = chrome.runtime.sendMessage({ type: 'BRIDGE_EVENT', event: event });
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (e) { /* ignore */ }
+  }
+
+  function dispatchRealClick(el) {
+    if (!el) return;
+    try {
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const base = {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: window,
+        clientX: cx,
+        clientY: cy,
+        button: 0,
+        buttons: 1
+      };
+      try { el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({}, base, { pointerType: 'mouse', isPrimary: true }))); } catch (e) {}
+      try { el.dispatchEvent(new MouseEvent('mousedown', base)); } catch (e) {}
+      try { el.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, base, { pointerType: 'mouse', isPrimary: true, buttons: 0 }))); } catch (e) {}
+      try { el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, base, { buttons: 0 }))); } catch (e) {}
+      el.click();
+    } catch (e) {
+      try { el.click(); } catch (e2) {}
+    }
+  }
+
+  function findEditor() {
+    const selectors = [
+      'rich-textarea div.ql-editor[contenteditable="true"]',
+      'div.ql-editor[contenteditable="true"]',
+      'rich-textarea [contenteditable="true"]',
+      'div[role="textbox"][contenteditable="true"]',
+      '[contenteditable="true"][aria-label*="prompt" i]',
+      '[contenteditable="true"][aria-label*="Ask" i]',
+      '[contenteditable="true"][aria-label*="Gemini" i]',
+      '[contenteditable="true"][aria-label*="输入" i]'
+    ];
+    for (const sel of selectors) {
+      const list = document.querySelectorAll(sel);
+      for (const el of list) {
+        if (isVisible(el)) return el;
+      }
+    }
+    return null;
+  }
+
+  function isStopButtonElement(el) {
+    if (!el || !isVisible(el)) return false;
+    const aria = normText(el.getAttribute('aria-label') || el.getAttribute('mattooltip') || '').toLowerCase();
+    if (/(^|\b)(stop|cancel)(\s*(response|generating|task))?(\b|$)|停止(生成|回答|任务)?|取消任务/.test(aria)) return true;
+    const stopIcons = el.querySelectorAll(
+      '.stop-icon, mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"], mat-icon[fonticon="stop_circle"], mat-icon[data-mat-icon-name="stop_circle"]'
+    );
+    for (const ic of stopIcons) {
+      if (isVisible(ic)) return true;
+    }
+    return false;
+  }
+
+  function findSendButton() {
+    const selectors = [
+      'button.send-button',
+      'button[aria-label*="Send message" i]',
+      'button[aria-label="Send" i]',
+      'button[aria-label*="发送"]',
+      'button[mattooltip*="Send" i]',
+      'button[data-test-id="send-button"]',
+      '.send-button-container button'
+    ];
+    for (const sel of selectors) {
+      const list = document.querySelectorAll(sel);
+      for (const btn of list) {
+        if (!isVisible(btn)) continue;
+        if (isStopButtonElement(btn)) continue;
+        if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  function isStopButtonVisible() {
+    const candidates = document.querySelectorAll(
+      'button[aria-label*="Stop" i], button[aria-label*="停止"], button.stop, .stop-icon, mat-icon[fonticon="stop"], button.send-button'
+    );
+    for (const el of candidates) {
+      if (!isVisible(el)) continue;
+      if (isStopButtonElement(el)) return true;
+    }
+    return false;
+  }
+
+  function getResponseContainers() {
+    const primary = Array.from(document.querySelectorAll('model-response, [data-test-id="model-response"]'));
+    if (primary.length) return primary;
+    return Array.from(document.querySelectorAll('.response-container, message-content, [data-model-response-turn-id]'));
+  }
+
+  function countExistingUserTurns() {
+    return document.querySelectorAll('user-query, .user-query-container, [data-test-id="user-query"]').length;
+  }
+
+  function estimateDomContext() {
+    const userNodes = document.querySelectorAll('user-query, .user-query-container, [data-test-id="user-query"]');
+    const respNodes = getResponseContainers();
+    let inChars = 0;
+    let outChars = 0;
+    for (const u of userNodes) {
+      inChars += String(u.innerText || u.textContent || '').trim().length;
+    }
+    for (const r of respNodes) {
+      outChars += String(r.innerText || r.textContent || '').trim().length;
+    }
+    const toolCards = document.querySelectorAll('tool-call-card, remy-confirmation-card-v2').length;
+    const turns = Math.max(userNodes.length, respNodes.length);
+    const estInTokens = inChars > 0 ? Math.max(1, Math.round(inChars / 2.2)) : (turns > 0 ? turns * 200 : 0);
+    const estOutTokens = outChars > 0 ? Math.max(1, Math.round(outChars / 2.2)) : (turns > 0 ? turns * 600 : 0);
+    return {
+      turns: turns,
+      userTurns: userNodes.length,
+      toolCards: toolCards,
+      estInTokens: estInTokens,
+      estOutTokens: estOutTokens
+    };
+  }
+
+  function hasActiveToolOrThinkingSpinner(container) {
+    if (D.getVisibleConfirmationCards && D.getVisibleConfirmationCards().length > 0) return true;
+    const rootEl = container || document;
+    const spinners = rootEl.querySelectorAll(
+      'mat-progress-bar, mat-progress-spinner, [role="progressbar"], .loading-indicator, .tool-loading, .image-loader, .shimmer, [aria-busy="true"]'
+    );
+    for (const sp of spinners) {
+      if (!isVisible(sp)) continue;
+      if (container && !container.contains(sp)) continue;
+      return true;
+    }
+    if (container) {
+      const chips = container.querySelectorAll('tool-call-card, .tool-call-status, .thinking-indicator, model-thoughts[aria-busy="true"]');
+      for (const ch of chips) {
+        if (!isVisible(ch)) continue;
+        const txt = normText(ch.textContent).toLowerCase();
+        if (/(running|calling|executing|searching|loading|正在运行|正在调用|思考中)/.test(txt)) {
+          if (ch.querySelector('svg, mat-progress-spinner, .spinner, [class*="spin"], [class*="pulse"]')) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  function emitQuotaNoticeIfNew(text) {
+    const cleaned = normText(text);
+    if (!cleaned || cleaned === D.state.lastQuotaBannerText) return;
+    D.state.lastQuotaBannerText = cleaned;
+    const resetMatch = cleaned.match(/(?:until|after|at|重置时间|恢复时间)\s*([^.。\n]{2,40})/i);
+    sendBridgeEvent({
+      type: 'QUOTA_NOTICE',
+      message: cleaned,
+      resetAt: resetMatch ? normText(resetMatch[1]) : ''
+    });
+  }
+
+  function detectComposerOrPageError(container) {
+    const explicitErrNodes = document.querySelectorAll(
+      '.error-message, .rate-limit-banner, .quota-banner, message-error'
+    );
+    const genericAlertNodes = document.querySelectorAll(
+      '.mat-mdc-snack-bar-label, .mat-mdc-snack-bar-container, snack-bar-container, [role="alert"], [role="alertdialog"]'
+    );
+    const excludedAncestor = 'model-response, user-query, message-content, .response-container, [data-model-response-turn-id], [data-message-author-role], [role="dialog"], [role="menu"], [role="listbox"]';
+    const candidates = [];
+    for (const el of explicitErrNodes) candidates.push({ el: el, explicit: true });
+    for (const el of genericAlertNodes) candidates.push({ el: el, explicit: false });
+    for (const item of candidates) {
+      const el = item.el;
+      if (!isVisible(el)) continue;
+      if (!item.explicit && el.closest && el.closest(excludedAncestor)) continue;
+      const txt = normText(el.textContent);
+      if (!txt || txt.length < 3) continue;
+      const lower = txt.toLowerCase();
+      if (/(context\s*length|conversation.*too\s*long|token\s*limit|对话过长|上下文已满|超出长度)/.test(lower)) {
+        return { code: 'context_limit', error: txt };
+      }
+      if (/(limit\s*reached|reached\s*your\s*limit|try\s*again\s*(at|after|later)|quota|usage\s*limit|达到上限|限额)/.test(lower)) {
+        emitQuotaNoticeIfNew(txt);
+        return { code: 'quota_limit', error: txt };
+      }
+      if (/(something\s*went\s*wrong|unable\s*to\s*process|unable\s*to\s*connect|network\s*error|couldn't\s*load|failed\s*to\s*load|出了点问题|出错|无法处理|无法连接|网络错误|加载失败|请求失败|发生错误|已离线)/.test(lower)) {
+        return { code: 'upstream_error', error: txt };
+      }
+    }
+    if (container) {
+      const errInResp = container.querySelector('message-error, .error-message, .error-container, [data-test-id="error-message"]');
+      if (errInResp && isVisible(errInResp)) {
+        const txt = normText(errInResp.textContent);
+        if (txt) return { code: 'upstream_error', error: txt };
+      }
+    }
+    return null;
+  }
+
+  Object.assign(D, {
+    sleep: sleep,
+    normText: normText,
+    isCssVisible: isCssVisible,
+    isVisible: isVisible,
+    isReallyVisible: isReallyVisible,
+    sendBridgeEvent: sendBridgeEvent,
+    dispatchRealClick: dispatchRealClick,
+    findEditor: findEditor,
+    findSendButton: findSendButton,
+    isStopButtonElement: isStopButtonElement,
+    isStopButtonVisible: isStopButtonVisible,
+    getResponseContainers: getResponseContainers,
+    countExistingUserTurns: countExistingUserTurns,
+    estimateDomContext: estimateDomContext,
+    hasActiveToolOrThinkingSpinner: hasActiveToolOrThinkingSpinner,
+    emitQuotaNoticeIfNew: emitQuotaNoticeIfNew,
+    detectComposerOrPageError: detectComposerOrPageError
+  });
+})(typeof globalThis !== 'undefined' ? globalThis : window);
