@@ -1,0 +1,96 @@
+// Cold-load MCP @chip retry + hidden Chrome (0x0 rect) + stale overlay dismissal DOM test.
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const { makeElement } = require('./test_dom_helpers.cjs');
+
+async function testMcpChipColdLoadRetryAndHiddenWindow(source) {
+  const events = [];
+  let escPressed = false;
+  let staleMenuOpen = true;
+  let mentionVisible = false;
+  let mentionClicked = false;
+  let sawSeparateAt = false;
+  let appendedFallbackP = false;
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.attrs['contenteditable'] = 'true';
+  editor.appendChild = () => { appendedFallbackP = true; };
+  const staleMenu = makeElement('div');
+  staleMenu.attrs['role'] = 'menu';
+
+  const mentionOpt = makeElement('button');
+  mentionOpt.attrs['role'] = 'option';
+  mentionOpt.textContent = 'Local Shell Mcp';
+  mentionOpt.innerText = 'Local Shell Mcp';
+  mentionOpt.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+  mentionOpt.click = () => {
+    mentionClicked = true;
+    mentionVisible = false;
+    editor.innerText = '@Local Shell Mcp';
+  };
+
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener() {} },
+        sendMessage(msg) {
+          if (msg && msg.type === 'BRIDGE_EVENT') events.push(msg.event);
+          return Promise.resolve();
+        },
+      },
+    },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      createElement: (tag) => makeElement(tag),
+      dispatchEvent(ev) {
+        if (ev && ev.key === 'Escape') { escPressed = true; staleMenuOpen = false; }
+        return true;
+      },
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'delete') { editor.innerText = ''; editor.textContent = ''; return true; }
+        if (cmd === 'insertText') {
+          editor.innerText += val;
+          editor.textContent += val;
+          if (val === '@') { sawSeparateAt = true; mentionVisible = true; }
+          return true;
+        }
+        return false;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('.cdk-overlay-pane')) return staleMenuOpen ? [staleMenu] : [];
+        if (sel.includes('.cdk-overlay-container [role="option"]')) return mentionVisible ? [mentionOpt] : [];
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app', pathname: '/app' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t, opts) { this.type = t; Object.assign(this, opts || {}); },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    setTimeout, clearTimeout, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  const res = await context.__GWB_DOM__.injectMcpChipPrefix(
+    editor,
+    { app_name: 'Local Shell Mcp', chip_query: 'Local', trigger_chip: true, chip_wait_ms: 260 },
+    'turn_chip_cold_1',
+  );
+  assert.equal(escPressed, true, 'must dismiss stale overlay menu before typing @chip');
+  assert.equal(sawSeparateAt, true, 'must retry with separate "@" keystroke on cold load');
+  assert.equal(mentionClicked, true, 'must click hidden-window 0x0 mention option via isCssVisible');
+  assert.equal(appendedFallbackP, false, 'trailing space insert must not trigger fallback <p> append');
+  assert.equal(res.chipTriggered, true);
+  assert.equal(events.some((e) => e.stage === 'chip_fallback'), false);
+  assert.equal(events.some((e) => e.stage === 'chip_bound'), true);
+}
+
+module.exports = { testMcpChipColdLoadRetryAndHiddenWindow };

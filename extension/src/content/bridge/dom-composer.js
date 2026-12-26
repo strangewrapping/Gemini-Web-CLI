@@ -25,7 +25,13 @@
     const str = String(text || '');
     if (!str) return;
     editor.focus();
+    const beforeRawLen = (editor.innerText || '').length;
     const beforeLen = (editor.innerText || '').trim().length;
+    const hasGrowth = function () {
+      return str.trim()
+        ? (editor.innerText || '').trim().length > beforeLen
+        : (editor.innerText || '').length > beforeRawLen;
+    };
 
     const sel = window.getSelection();
     const range = document.createRange();
@@ -45,7 +51,7 @@
       }
     }
 
-    if ((editor.innerText || '').trim().length <= beforeLen) {
+    if (!hasGrowth()) {
       try {
         const dt = new DataTransfer();
         dt.setData('text/plain', str);
@@ -53,9 +59,9 @@
       } catch (e) { /* ignore */ }
     }
 
-    if ((editor.innerText || '').trim().length <= beforeLen) {
-      editor.classList.remove('ql-blank');
-      const existingEmpty = editor.children.length === 1 && editor.children[0].tagName === 'P' && !editor.children[0].textContent.trim();
+    if (!hasGrowth()) {
+      if (editor.classList) editor.classList.remove('ql-blank');
+      const existingEmpty = editor.children && editor.children.length === 1 && editor.children[0].tagName === 'P' && !editor.children[0].textContent.trim();
       if (existingEmpty) editor.innerHTML = '';
       for (let i = 0; i < lines.length; i++) {
         const p = document.createElement('p');
@@ -66,13 +72,32 @@
       editor.dispatchEvent(new Event('input', { bubbles: true }));
     }
 
-    if ((editor.innerText || '').trim().length <= beforeLen) {
+    if (!hasGrowth()) {
       editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: str }));
     }
   }
 
-  function findMentionPopoverOption(appName) {
+  function dismissOpenOverlays() {
+    const menus = document.querySelectorAll(
+      '.cdk-overlay-pane [role="menu"], .cdk-overlay-pane [role="listbox"], .cdk-overlay-pane .mat-mdc-menu-panel'
+    );
+    let hadOpen = false;
+    for (const el of menus) {
+      if (D.isCssVisible(el)) {
+        hadOpen = true;
+        break;
+      }
+    }
+    if (!hadOpen) return false;
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  function findMentionPopoverOption(appName, chipQuery) {
     const targetLower = D.normText(appName).toLowerCase();
+    const queryLower = D.normText(chipQuery || '').toLowerCase();
     const optionSelectors = [
       '.cdk-overlay-container [role="option"]',
       '.cdk-overlay-container [role="menuitem"]',
@@ -87,14 +112,30 @@
       '.mention-menu-item',
       '.tool-mention-item'
     ];
+    let partialMatch = null;
     for (const sel of optionSelectors) {
       for (const el of document.querySelectorAll(sel)) {
-        if (!D.isVisible(el)) continue;
+        if (!D.isCssVisible(el)) continue;
         const txt = D.normText(el.textContent).toLowerCase();
-        if (txt && txt.indexOf(targetLower) !== -1 && txt.length < 180) return el;
+        if (!txt || txt.length >= 180) continue;
+        if (txt.indexOf(targetLower) !== -1) return el;
+        if (!partialMatch && queryLower.length >= 3 && txt.indexOf(queryLower) !== -1 &&
+            /(?:mcp|shell|extension|扩展|工具|local)/i.test(txt)) {
+          partialMatch = el;
+        }
       }
     }
-    return null;
+    return partialMatch;
+  }
+
+  async function waitForMentionOption(appName, chipQuery, waitMs) {
+    const deadline = Date.now() + Math.max(50, waitMs);
+    while (Date.now() < deadline) {
+      const matched = findMentionPopoverOption(appName, chipQuery);
+      if (matched) return matched;
+      await D.sleep(50);
+    }
+    return findMentionPopoverOption(appName, chipQuery);
   }
 
   async function injectMcpChipPrefix(editor, prefixConfig, turnId) {
@@ -108,15 +149,24 @@
       return { chipTriggered: false, mode: 'plain' };
     }
 
+    if (dismissOpenOverlays()) {
+      await D.sleep(80);
+    }
+
+    const totalWaitMs = Math.max(200, Number(prefixConfig && prefixConfig.chip_wait_ms) || 3200);
+    const firstWaitMs = Math.max(100, Math.floor(totalWaitMs / 2));
     const queryStr = '@' + chipQuery;
     insertTextAtCursor(editor, queryStr);
 
-    const deadline = Date.now() + 700;
-    let matchedOption = null;
-    while (Date.now() < deadline) {
-      matchedOption = findMentionPopoverOption(appName);
-      if (matchedOption) break;
-      await D.sleep(45);
+    let matchedOption = await waitForMentionOption(appName, chipQuery, firstWaitMs);
+    if (!matchedOption) {
+      // Cold-start retry: clear and type '@' separately so Quill/Angular opens the extensions mention menu.
+      clearEditor(editor);
+      await D.sleep(60);
+      insertTextAtCursor(editor, '@');
+      await D.sleep(120);
+      insertTextAtCursor(editor, chipQuery);
+      matchedOption = await waitForMentionOption(appName, chipQuery, Math.max(100, totalWaitMs - firstWaitMs));
     }
 
     if (matchedOption) {
@@ -124,6 +174,12 @@
       await D.sleep(220);
       const currentTxt = editor.innerText || '';
       if (currentTxt && !/\s$/.test(currentTxt)) insertTextAtCursor(editor, ' ');
+      D.sendBridgeEvent({
+        type: 'TURN_STAGE',
+        turnId: turnId,
+        stage: 'chip_bound',
+        detail: appName
+      });
       return { chipTriggered: true, mode: 'chip' };
     }
 
@@ -142,7 +198,7 @@
       type: 'TURN_STAGE',
       turnId: turnId,
       stage: 'chip_fallback',
-      detail: 'Mention popover did not appear for "' + appName + '"; used plain prefix fallback.'
+      detail: 'Mention popover did not appear for "' + appName + '" within ' + totalWaitMs + 'ms; used plain prefix fallback.'
     });
     return { chipTriggered: false, mode: 'fallback' };
   }

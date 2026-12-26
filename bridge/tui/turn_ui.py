@@ -12,11 +12,18 @@ from bridge.gemini_sse import estimate_tokens
 from bridge.i18n import get_language
 
 _REFUSAL_RE = re.compile(
-    r"(?:我只是一个(?:文本\s*AI|语言模型).{0,24}(?:没法帮到你|无法满足|不具备这方面的)"
+    r"(?:我只会生成文本.{0,24}(?:超出|程序逻辑|无法|不能)"
+    r"|我只是一个(?:文本\s*AI|语言模型).{0,24}(?:没法帮到你|无法满足|不具备这方面的|超出了我的)"
     r"|我无法提供这方面的帮助.{0,20}语言模型"
-    r"|I'm (?:just )?a (?:text-based AI|language model).{0,40}(?:can't help|outside of my capabilities))",
+    r"|I(?:'m| am) (?:just )?a (?:text-based AI|language model).{0,40}(?:can't help|outside of my capabilities)"
+    r"|I can only generate text.{0,40}(?:outside|beyond|cannot|can't))",
     re.IGNORECASE,
 )
+
+
+def is_canned_refusal(text: str) -> bool:
+    s = (text or "").strip()
+    return bool(s and len(s) <= 180 and _REFUSAL_RE.search(s))
 
 
 def record_thought_steps(thought_buf: str) -> List[str]:
@@ -100,29 +107,30 @@ def emit_settlement_and_hints(
     last_usage_meta: Optional[Dict[str, Any]],
     *,
     had_error: bool = False,
+    chip_fallback: bool = False,
 ) -> None:
     ans_clean = ans_md.strip()
-    if len(ans_clean) <= 160 and _REFUSAL_RE.search(ans_clean):
+    if is_canned_refusal(ans_clean):
+        had_error = True
         is_lt = sess.cli_mod.get_ui_theme() == "light"
         is_en = get_language() == "en"
         w_col = "38;2;180;83;9" if is_lt else "38;2;251;191;36"
         m_col = "38;2;82;82;91" if is_lt else "38;2;148;163;184"
         if is_en:
-            tip = (
-                f"\033[1;{w_col}m  ⚠  Gemini Web fallback detected\033[0m "
-                f"\033[{m_col}m(Google backend refusal or ~5m Neon High timeout — not a bridge disconnect). "
-                f"Try /clear to reset long-chat inertia, or /think medium.\033[0m"
+            reason = (
+                "MCP @chip fell back to plain text on cold load — retry once."
+                if chip_fallback
+                else "Google backend refusal, MCP cold-handshake timeout, or ~5m Neon High limit — retry once, /think medium, or /clear."
             )
+            tip = f"\033[1;{w_col}m  ⚠  Gemini Web fallback detected\033[0m \033[{m_col}m({reason})\033[0m"
         else:
-            extra_t = (
-                f"（本轮耗时 {int(total_elapsed)}s，疑似触及 Neon 高思考 5 分钟上限或安全词拦截）"
-                if total_elapsed >= 120
-                else "（Google 网页端模型兜底拒答，并非桥接断连）"
-            )
-            tip = (
-                f"\033[1;{w_col}m  ⚠  触发了 Gemini 网页端官方兜底拒答\033[0m "
-                f"\033[{m_col}m{extra_t}。建议输入 /clear 开全新对话摆脱旧上下文拒答惯性，或 /think medium 避免高思考超时。\033[0m"
-            )
+            if chip_fallback:
+                extra_t = "（刚才 @Local Shell Mcp 芯片未挂上、降级成了纯文本，重发一次即可命中已缓存的扩展菜单）"
+            elif total_elapsed >= 120:
+                extra_t = f"（本轮耗时 {int(total_elapsed)}s，疑似首包 MCP 冷握手或 Neon 高思考 5 分钟后端超时，建议重发一次或切 /think medium）"
+            else:
+                extra_t = "（Google 网页端模型兜底拒答，并非桥接断连；可重发一次、切 /think medium 或 /clear 摆脱旧上下文惯性）"
+            tip = f"\033[1;{w_col}m  ⚠  触发了 Gemini 网页端官方兜底拒答\033[0m \033[{m_col}m{extra_t}\033[0m"
         sess.transcript.append_ansi_lines("")
         sess.transcript.append_ansi_lines(tip)
 

@@ -25,6 +25,7 @@ function makeElement(tag) {
     hidden: false,
     disabled: false,
     className: '',
+    classList: { add() {}, remove() {} },
     innerText: '',
     textContent: '',
     parentElement: null,

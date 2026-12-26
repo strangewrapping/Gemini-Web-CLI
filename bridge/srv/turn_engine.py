@@ -159,6 +159,7 @@ async def execute_web_turn(
             elif ev_type == "TURN_STAGE":
                 if ev.get("stage") == "chip_fallback":
                     logger.warning("Turn %s chip fallback: %s", turn_id, ev.get("detail"))
+                    yield {"kind": "bridge_notice", "event": ev}
             elif ev_type == "THOUGHT_DELTA":
                 awaiting_approval = False
                 if ev.get("delta"):

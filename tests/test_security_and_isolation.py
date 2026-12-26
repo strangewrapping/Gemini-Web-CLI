@@ -279,3 +279,72 @@ def test_tui_approval_selector_renders_three_selectable_options():
     assert "file write" in rendered
     assert "1." in rendered and "2." in rendered and "3." in rendered
     assert "❯" in rendered
+
+
+def test_chip_fallback_event_propagated_and_canned_refusal_detected(monkeypatch):
+    from bridge import cli as cli_mod
+    from bridge.tui.turn_ui import emit_settlement_and_hints, is_canned_refusal
+
+    assert is_canned_refusal("我只会生成文本，你提出的问题超出了我的程序逻辑范畴。") is True
+    assert is_canned_refusal("I can only generate text, which is outside my capabilities.") is True
+    assert is_canned_refusal("已经完成代码修改并通过全部测试。") is False
+
+    lines: list[str] = []
+    sess = SimpleNamespace(
+        cli_mod=cli_mod,
+        transcript=SimpleNamespace(append_ansi_lines=lambda s: lines.append(str(s))),
+    )
+    emit_settlement_and_hints(
+        sess, "继续", "我只会生成文本，你提出的问题超出了我的程序逻辑范畴。", 295.6, None, had_error=False, chip_fallback=True
+    )
+    joined = "\n".join(lines)
+    assert "官方兜底拒答" in joined or "fallback detected" in joined
+    assert "任务未完成" in joined or "Incomplete" in joined
+
+    ext = server.ExtensionConnection(
+        ws=SimpleNamespace(send_text=AsyncMock()),
+        client_id="ext_chip_1",
+        profile_id="default",
+        url="https://gemini.google.com/app",
+        active_model="Neon",
+        editor_ready=True,
+    )
+    monkeypatch.setattr(server.state, "extensions", {"ext_chip_1": ext})
+    monkeypatch.setattr(server.state, "config", {"profiles": {"active": "default"}, "stream": {"turn_timeout_s": 5}})
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(server.state, "record_usage_event", lambda **_kw: None)
+
+    async def fake_send_text(raw):
+        tid = json.loads(raw)["turnId"]
+        q = server.state.active_turn_queues[tid]
+        await q.put({"type": "TURN_STAGE", "turnId": tid, "stage": "chip_fallback", "detail": "timeout"})
+        await q.put({"type": "TURN_DONE", "turnId": tid, "finalText": "ok", "toolCards": 0})
+
+    ext.ws.send_text = fake_send_text
+
+    async def collect():
+        return [ev async for ev in server.execute_web_turn(ext, prompt_text="go", images=[], apply_prefix=True, count_in_session=False)]
+
+    events = asyncio.run(collect())
+    assert any(e["kind"] == "bridge_notice" and e["event"]["stage"] == "chip_fallback" for e in events)
+
+
+def test_wait_dom_sync_idle_waits_for_inflight_startup_sync():
+    from bridge.srv.ws_sync import _run_dom_sync, wait_dom_sync_idle
+
+    dummy = SimpleNamespace()
+    order: list[str] = []
+
+    async def _run():
+        async def _slow_sync():
+            await asyncio.sleep(0.08)
+            order.append("sync_done")
+
+        t = asyncio.create_task(_run_dom_sync(dummy, _slow_sync()))
+        await asyncio.sleep(0.01)
+        await wait_dom_sync_idle(dummy, timeout_s=1.0)
+        order.append("turn_start")
+        await t
+
+    asyncio.run(_run())
+    assert order == ["sync_done", "turn_start"]

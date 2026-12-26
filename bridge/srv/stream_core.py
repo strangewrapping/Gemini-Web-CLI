@@ -16,6 +16,7 @@ from .handoff import _build_preview_from_messages, perform_handoff
 from .slash_handlers import handle_handoff_config_subcmd, handle_prelock_slash
 from .stream_guarded import stream_guarded_turn
 from .turn_engine import _should_apply_prefix, apply_post_turn_lifecycle, execute_web_turn as _raw_exec_turn, schedule_post_turn_usage_sync
+from .ws_sync import wait_dom_sync_idle
 
 logger = logging.getLogger("gemini_bridge")
 
@@ -190,12 +191,13 @@ async def stream_turn_chunks(
                 state.clear_pending_handoff()
                 prompt_to_send = f"[Session Handoff Brief]\n{brief}\n\n[User Request]\n{prompt_to_send}"
 
+        await wait_dom_sync_idle(state, timeout_s=3.5)
         usage_meta = {"promptTokenCount": estimate_tokens(prompt_to_send), "candidatesTokenCount": 0, "totalTokenCount": estimate_tokens(prompt_to_send)}
         async for ev in exec_turn(
             ext, prompt_to_send, parsed.images, apply_prefix=apply_prefix, new_chat=False,
             model_alias=model_alias, target_tab_id=pinned_tab_id, strict_target_tab=bool(ephemeral_req and pinned_tab_id),
         ):
-            if ev["kind"] == "tool_event":
+            if ev["kind"] in {"tool_event", "bridge_notice"}:
                 yield {"bridgeEvent": ev["event"]}
             elif ev["kind"] == "thought":
                 yield build_gemini_chunk(ev["text"], thought=True, model_version=model_alias)
