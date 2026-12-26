@@ -54,6 +54,7 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
     answer_chunks: List[str] = []
     last_usage_meta: Optional[Dict[str, Any]] = None
     bridge_error: Optional[Dict[str, Any]] = None
+    chip_fallback_used = False
     sess.pending_approval["active"] = False
 
     with sess.busy_lock:
@@ -120,6 +121,15 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                         if isinstance(b_ev, dict) and b_ev.get("type") == "TOOL_EVENT":
                             has_output = True
                             emit_tool_event(sess, b_ev, started_at, emitted_tool_keys)
+                            continue
+                        if isinstance(b_ev, dict) and b_ev.get("type") == "TURN_STAGE" and b_ev.get("stage") == "chip_fallback":
+                            chip_fallback_used = True
+                            w_c = "38;2;180;83;9" if sess.cli_mod.get_ui_theme() == "light" else "38;2;251;191;36"
+                            m_c = "38;2;82;82;91" if sess.cli_mod.get_ui_theme() == "light" else "38;2;148;163;184"
+                            sess.transcript.append_ansi_lines(
+                                f"  \033[1;{w_c}m⚠  MCP 芯片未弹出\033[0m \033[{m_c}m已降级为纯文本前缀（首次冷加载较慢，如未触发工具请重发一次）\033[0m"
+                            )
+                            sess.invalidate()
                             continue
 
                         for cand in frame.get("candidates") or []:
@@ -212,6 +222,7 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
             max(0.1, time.monotonic() - started_at),
             last_usage_meta,
             had_error=bool(bridge_error or not has_output),
+            chip_fallback=chip_fallback_used,
         )
         if ans_md.strip():
             sess.answer_history.append({"prompt": prompt_text, "answer": ans_md.strip()})

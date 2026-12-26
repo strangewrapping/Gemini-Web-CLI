@@ -15,6 +15,36 @@ from .state import ExtensionConnection
 logger = logging.getLogger("gemini_bridge")
 
 
+def get_dom_sync_idle(state: Any) -> asyncio.Event:
+    """Return an asyncio.Event set when no startup DOM-mutating sync step is in flight."""
+    ev = getattr(state, "_dom_sync_idle", None)
+    if not isinstance(ev, asyncio.Event):
+        ev = asyncio.Event()
+        ev.set()
+        setattr(state, "_dom_sync_idle", ev)
+    return ev
+
+
+async def wait_dom_sync_idle(state: Any, timeout_s: float = 3.5) -> None:
+    """Wait briefly for any in-flight startup DOM menu interaction to finish before SEND_PROMPT."""
+    ev = get_dom_sync_idle(state)
+    if ev.is_set():
+        return
+    try:
+        await asyncio.wait_for(ev.wait(), timeout=timeout_s)
+    except asyncio.TimeoutError:
+        pass
+
+
+async def _run_dom_sync(state: Any, coro: Any) -> Any:
+    ev = get_dom_sync_idle(state)
+    ev.clear()
+    try:
+        return await coro
+    finally:
+        ev.set()
+
+
 async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
     policy = state.get_context_guard_policy()
     pid = c.profile_id or state.active_profile_id()
@@ -130,7 +160,7 @@ async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
             if c.client_id not in state.extensions or state.turn_lock.locked() or c.chat_mode.lower() == desired_mode:
                 break
             try:
-                resp = await state.send_ext_request(c, {"type": "SWITCH_CHAT_MODE", "target": desired_mode}, timeout_s=12.0)
+                resp = await _run_dom_sync(state, state.send_ext_request(c, {"type": "SWITCH_CHAT_MODE", "target": desired_mode}, timeout_s=12.0))
                 if resp and resp.get("ok"):
                     c.chat_mode = str(resp.get("chatMode") or desired_mode.title())
                     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
@@ -145,7 +175,7 @@ async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
             c.thinking_level = desired_think
             await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
         try:
-            t_resp = await state.send_ext_request(c, {"type": "SWITCH_THINKING", "target": desired_think}, timeout_s=12.0)
+            t_resp = await _run_dom_sync(state, state.send_ext_request(c, {"type": "SWITCH_THINKING", "target": desired_think}, timeout_s=12.0))
             if t_resp and t_resp.get("ok") and t_resp.get("thinkingLevel"):
                 c.thinking_level = str(t_resp["thinkingLevel"])
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
@@ -154,7 +184,7 @@ async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
 
     if c.client_id in state.extensions and not c.available_models and not state.turn_lock.locked():
         try:
-            m_resp = await state.send_ext_request(c, {"type": "LIST_MODELS"}, timeout_s=15.0)
+            m_resp = await _run_dom_sync(state, state.send_ext_request(c, {"type": "LIST_MODELS"}, timeout_s=15.0))
             if isinstance(m_resp, dict):
                 if isinstance(m_resp.get("models"), list) and m_resp["models"]:
                     c.available_models = [str(x) for x in m_resp["models"] if str(x).strip()]
