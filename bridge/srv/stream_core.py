@@ -14,7 +14,14 @@ from bridge.gemini_sse import build_gemini_chunk, estimate_tokens, extract_lates
 from .config_helpers import _extract_conv_id
 from .formatters import context_guard_footer
 from .handoff import _build_preview_from_messages, perform_handoff
-from .mcp_health import get_mcp_link_status, is_mcp_disconnect_reply, mark_mcp_disconnected, mark_mcp_warm
+from .mcp_health import (
+    get_mcp_link_status,
+    is_mcp_auth_error_reply,
+    is_mcp_disconnect_reply,
+    mark_mcp_auth_expired,
+    mark_mcp_disconnected,
+    mark_mcp_warm,
+)
 from .slash_handlers import handle_handoff_config_subcmd, handle_prelock_slash
 from .stream_guarded import stream_guarded_turn
 from .turn_engine import _resolve_prefix_decision, _should_apply_prefix, apply_post_turn_lifecycle, execute_web_turn as _raw_exec_turn, schedule_post_turn_usage_sync
@@ -229,13 +236,18 @@ async def stream_turn_chunks(
                     tool_cards = int(ev.get("tool_cards") or 0)
                     disconnected = is_mcp_disconnect_reply(final_txt, tool_cards)
                     if disconnected:
-                        mark_mcp_disconnected(state, reason="reply_disconnected")
-                        if attempt == 0 and allow_auto_retry and get_mcp_link_status(state, probe_http=True).get("state") != "offline":
-                            yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auto_retry", "detail": "reply_disconnected"}}
-                            await asyncio.sleep(0.6)
-                            cur_apply_prefix = True
-                            retrying = True
-                            break
+                        mcp_now = get_mcp_link_status(state, probe_http=True)
+                        if is_mcp_auth_error_reply(final_txt, tool_cards) or mcp_now.get("state") == "auth_expired":
+                            mark_mcp_auth_expired(state)
+                            yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auth_expired", "detail": "oauth_401"}}
+                        else:
+                            mark_mcp_disconnected(state, reason="reply_disconnected")
+                            if attempt == 0 and allow_auto_retry and mcp_now.get("state") not in {"offline", "auth_expired"}:
+                                yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auto_retry", "detail": "reply_disconnected"}}
+                                await asyncio.sleep(0.6)
+                                cur_apply_prefix = True
+                                retrying = True
+                                break
                     elif tool_cards > 0 or cur_apply_prefix:
                         mark_mcp_warm(state)
 

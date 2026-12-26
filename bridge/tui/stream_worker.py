@@ -147,6 +147,14 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                 )
                                 sess.invalidate()
                                 continue
+                            if stg == "mcp_auth_expired":
+                                e_c = "38;2;225;29;72" if sess.cli_mod.get_ui_theme() == "light" else "38;2;251;113;133"
+                                sess.transcript.append_ansi_lines("")
+                                sess.transcript.append_ansi_lines(
+                                    f"  \033[1;{e_c}m⚠  MCP 鉴权失效 (401 Unauthorized)\033[0m \033[{m_c}m请执行 /browser show 到 Gemini 网页的 Local Shell Mcp 点一次重新授权（PIN 可用 /mcp pin 复制），已跳过无效重试。\033[0m"
+                                )
+                                sess.invalidate()
+                                continue
                             if stg == "mcp_auto_retry":
                                 streamer.flush()
                                 has_answer = False
@@ -161,6 +169,7 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                 with sess.busy_lock:
                                     sess.busy_state["phase"] = "Reconnecting"
                                     sess.busy_state["detail"] = "Local Shell Mcp"
+                                    sess.busy_state["started_at"] = time.monotonic()
                                 sess.invalidate()
                                 continue
 

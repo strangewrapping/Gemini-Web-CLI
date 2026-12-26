@@ -117,6 +117,7 @@ def test_mcp_disconnect_detection_and_auto_retry_once(tmp_path, monkeypatch):
     monkeypatch.setattr(server.state, "turn_lock", asyncio.Lock())
     monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
     monkeypatch.setattr(server.state, "record_last_session", lambda *a, **kw: None)
+    server.state._mcp_tracker = None
 
     calls: list[bool] = []
 
@@ -158,7 +159,12 @@ def test_tui_status_bar_renders_live_mcp_states_and_api_endpoint(tmp_path, monke
         assert data["ok"] is True
         assert data["mcp"]["state"] in {"warm", "cold"}
 
-    for state_name, expected in (("warm", "●MCP热连"), ("cold", "●MCP待唤醒"), ("offline", "●MCP离线")):
+    for state_name, expected in (
+        ("warm", "●MCP热连"),
+        ("cold", "●MCP待唤醒"),
+        ("auth_expired", "●MCP需重授权"),
+        ("offline", "●MCP离线"),
+    ):
         sess = SimpleNamespace(
             cli_mod=cli_mod,
             state_lock=threading.Lock(),
@@ -179,3 +185,65 @@ def test_tui_status_bar_renders_live_mcp_states_and_api_endpoint(tmp_path, monke
         )
         rendered = "".join(t[1] for t in build_status_bar(sess))
         assert expected in rendered
+
+
+def test_mcp_401_access_log_sets_auth_expired_and_skips_futile_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    cur_pid = os.getpid()
+    _write_session(tmp_path, pid=cur_pid)
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    out_log = logs_dir / "lsm.out.log"
+    out_log.write_text(
+        'INFO:     192.178.21.8:0 - "POST /mcp HTTP/1.1" 404 Not Found\n'
+        'INFO:     192.178.21.7:0 - "POST /mcp HTTP/1.1" 401 Unauthorized\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
+
+    ext = server.ExtensionConnection(
+        ws=SimpleNamespace(send_text=AsyncMock()),
+        client_id="ext_mcp_401",
+        profile_id="default",
+        url="https://gemini.google.com/app/conv401",
+        active_model="Neon",
+        editor_ready=True,
+    )
+    monkeypatch.setattr(server.state, "extensions", {"ext_mcp_401": ext})
+    monkeypatch.setattr(
+        server.state,
+        "config",
+        {
+            "profiles": {"active": "default", "items": {"default": {}}},
+            "permission_mode": "ask",
+            "mcp_prefix": {"mode": "smart", "auto_retry_on_disconnect": True},
+        },
+    )
+    monkeypatch.setattr(server.state, "turn_lock", asyncio.Lock())
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(server.state, "record_last_session", lambda *a, **kw: None)
+    server.state._mcp_tracker = None
+
+    st = mcp_health.get_mcp_link_status(server.state)
+    assert st["state"] == "auth_expired" and st["reason"] == "oauth_401"
+
+    calls: list[bool] = []
+
+    async def fake_exec(_ext, _prompt, _imgs, **kw):
+        calls.append(bool(kw.get("apply_prefix")))
+        txt = "Local Shell Mcp 会话刚断连（MCP session with server terminated）。"
+        yield {"kind": "delta", "text": txt}
+        yield {"kind": "done", "final_text": txt, "tool_cards": 0, "in_tokens": 5, "out_tokens": 10}
+
+    monkeypatch.setattr(server, "execute_web_turn", fake_exec)
+    body = {"contents": [{"role": "user", "parts": [{"text": "继续"}]}]}
+
+    async def collect():
+        return [ch async for ch in server.stream_turn_chunks(body, "gemini-web")]
+
+    chunks = asyncio.run(collect())
+    assert len(calls) == 1, "must NOT blindly retry when local LSM returned 401 Unauthorized"
+    assert any(
+        isinstance(c.get("bridgeEvent"), dict) and c["bridgeEvent"].get("stage") == "mcp_auth_expired"
+        for c in chunks
+    )

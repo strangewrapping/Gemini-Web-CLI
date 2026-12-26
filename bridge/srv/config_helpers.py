@@ -79,7 +79,7 @@ def load_config(config_path: Optional[Path] = None, profiles_dir: Optional[Path]
             "fallback_plain_prefix": "@Local Shell Mcp ",
             "extra_prefix": "",
             "extra_prefix_scope": "first_turn",
-            "smart_idle_ttl_s": 480,
+            "smart_idle_ttl_s": 3600,
             "auto_retry_on_disconnect": True,
         },
         "media": {"auto_open_image": False, "min_capture_px": 128},

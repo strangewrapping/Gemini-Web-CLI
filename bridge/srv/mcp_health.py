@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-DEFAULT_IDLE_TTL_S = 480.0  # 8 minutes before marking warm MCP session as cold/needs-wake
+DEFAULT_IDLE_TTL_S = 3600.0  # 60 minutes (paired with LSM 4h idle timeout)
 _HEALTH_CACHE_TTL_S = 4.0
 
 _DISCONNECT_REPLY_RE = re.compile(
@@ -20,6 +20,13 @@ _DISCONNECT_REPLY_RE = re.compile(
     r"(?:断开|断连|终止|401|unauthorized|未就绪|未连接|已失效|过期|不可用|disconnected|terminated|expired|session\s*(?:closed|not\s*found))",
     re.IGNORECASE,
 )
+_AUTH_ERROR_REPLY_RE = re.compile(
+    r"(?:local\s*shell\s*mcp|mcp\s*(?:会话|连接|服务|session))"
+    r"[\s\S]{0,160}"
+    r"(?:401|unauthorized|鉴权|未授权|授权失效|重新授权|re-?auth)",
+    re.IGNORECASE,
+)
+_MCP_HTTP_LINE_RE = re.compile(r'"(?:POST|GET|DELETE)\s+/mcp(?:\?[^"]*)?\s+HTTP/[0-9.]+"\s+(\d{3})\b')
 
 
 def _lsm_root() -> Optional[Path]:
@@ -39,10 +46,12 @@ def _tracker(state: Any) -> Dict[str, Any]:
             "last_warm_ts": 0.0,
             "last_disconnect_ts": 0.0,
             "last_disconnect_reason": "",
+            "auth_failed_ts": 0.0,
             "health_cache_ts": 0.0,
             "health_cache_url": "",
             "health_cache_ok": False,
             "log_mtime": 0.0,
+            "out_log_mtime": 0.0,
         }
         setattr(state, "_mcp_tracker", tr)
     return tr
@@ -119,6 +128,35 @@ def _refresh_from_lsm_log(root: Path, pid: int, tr: Dict[str, Any]) -> None:
             tr["last_warm_ts"] = obs_ts
 
 
+def _refresh_from_lsm_access_log(root: Path, tr: Dict[str, Any]) -> None:
+    """Inspect lsm.out.log tail for recent /mcp 401 Unauthorized vs 2xx responses."""
+    out_path = root / "logs" / "lsm.out.log"
+    try:
+        st = out_path.stat()
+    except OSError:
+        return
+    if st.st_mtime <= float(tr.get("out_log_mtime") or 0.0):
+        return
+    tr["out_log_mtime"] = st.st_mtime
+    try:
+        with out_path.open("rb") as fh:
+            size = st.st_size
+            fh.seek(max(0, size - 4096))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return
+    last_code = 0
+    for ln in tail.splitlines():
+        m = _MCP_HTTP_LINE_RE.search(ln)
+        if m:
+            last_code = int(m.group(1))
+    if last_code == 401:
+        age = max(0.0, time.time() - st.st_mtime)
+        tr["auth_failed_ts"] = max(float(tr.get("auth_failed_ts") or 0.0), time.monotonic() - age)
+    elif 200 <= last_code < 300:
+        tr["auth_failed_ts"] = 0.0
+
+
 def mark_mcp_warm(state: Any, pid: Optional[int] = None) -> None:
     tr = _tracker(state)
     resolved_pid = pid
@@ -135,12 +173,28 @@ def mark_mcp_warm(state: Any, pid: Optional[int] = None) -> None:
     tr["last_warm_ts"] = time.monotonic()
     tr["last_disconnect_ts"] = 0.0
     tr["last_disconnect_reason"] = ""
+    tr["auth_failed_ts"] = 0.0
 
 
 def mark_mcp_disconnected(state: Any, reason: str = "disconnected") -> None:
     tr = _tracker(state)
     tr["last_disconnect_ts"] = time.monotonic()
     tr["last_disconnect_reason"] = str(reason or "disconnected")
+
+
+def mark_mcp_auth_expired(state: Any) -> None:
+    tr = _tracker(state)
+    now = time.monotonic()
+    tr["auth_failed_ts"] = now
+    tr["last_disconnect_ts"] = now
+    tr["last_disconnect_reason"] = "oauth_401"
+
+
+def is_mcp_auth_error_reply(text: str, tool_cards: int = 0) -> bool:
+    if int(tool_cards or 0) > 0:
+        return False
+    head = (text or "").strip()[:360]
+    return bool(head and _AUTH_ERROR_REPLY_RE.search(head))
 
 
 def is_mcp_disconnect_reply(text: str, tool_cards: int = 0) -> bool:
@@ -204,12 +258,17 @@ def get_mcp_link_status(state: Any, *, probe_http: bool = True, force_probe: boo
 
     if pid > 0:
         _refresh_from_lsm_log(root, pid, tr)
+    _refresh_from_lsm_access_log(root, tr)
 
     now = time.monotonic()
     last_warm = float(tr.get("last_warm_ts") or 0.0)
     last_disc = float(tr.get("last_disconnect_ts") or 0.0)
+    auth_fail = float(tr.get("auth_failed_ts") or 0.0)
     warm_pid = int(tr.get("warm_pid") or 0)
 
+    if auth_fail > max(last_warm, 0.0):
+        base_out.update({"state": "auth_expired", "reason": "oauth_401"})
+        return base_out
     if last_disc > last_warm:
         base_out.update({"state": "cold", "reason": tr.get("last_disconnect_reason") or "after_disconnect"})
         return base_out

@@ -214,6 +214,7 @@ def handle_lsm_command(
                 st_map = {
                     "warm": "[bold #22c55e]● 热连中 (直接说话即可，无需 /mcp)[/]",
                     "cold": "[bold #eab308]● 待唤醒 (下轮将自动挂载一次 @Local Shell Mcp)[/]",
+                    "auth_expired": "[bold #ef4444]● 鉴权失效 (401 Unauthorized，请到 Gemini 网页重授一次权，PIN 用 /mcp pin 复制)[/]",
                     "offline": "[bold #ef4444]● 离线 (/healthz 未响应，请执行 /mcp restart)[/]",
                 }
                 st_txt = st_map.get(str(m.get("state") or ""), str(m.get("state") or "unknown"))
