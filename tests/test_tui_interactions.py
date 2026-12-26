@@ -90,3 +90,39 @@ def test_alt_s_and_bare_steer_promote_queued_message():
     assert sess.pending_queue[0]["steer"] is True
     assert sess.busy_state["steering"] is True
     assert aborted == [True]
+
+
+def test_persisted_context_metrics_survive_restart_and_virtualized_dom(monkeypatch, tmp_path):
+    from bridge import server as srv
+    from bridge.srv.handoff import _sync_session_from_extracted
+
+    monkeypatch.setattr(srv, "LAST_SESSION_PATH", tmp_path / "last_session.json")
+    srv.state.session.reset()
+
+    url_long = "https://gemini.google.com/app/a7319db1dc94f22f"
+    srv.state.record_last_session(
+        "default", url_long, "Docker 部署与气泡优化",
+        turns=96, ctx_pct=58, est_in=25000, est_out=32000, tool_cards=45,
+    )
+
+    # Simulate CLI restart + Chrome virtualized DOM only exposing recent 44 turns (~7%).
+    srv.state.session.reset()
+    _sync_session_from_extracted(
+        srv.state,
+        {
+            "url": url_long,
+            "messages": [{"role": "user", "text": "hello"}, {"role": "assistant", "text": "ok"}],
+            "contextStats": {"turns": 44, "estInTokens": 5000, "estOutTokens": 12000, "toolCards": 0},
+        },
+    )
+    assert srv.state.session.turn_count == 96
+    assert srv.state.session.est_input_tokens == 25000
+    assert srv.state.session.est_output_tokens == 32000
+    assert srv.state.session.tool_card_count == 45
+    assert srv.state.session.total_est_tokens(2000) == 147000
+
+    # Switching to a different new conversation starts clean (does not inherit old 96 turns).
+    srv.state.session.reset()
+    assert srv.state.restore_session_metrics_for_conv("default", "https://gemini.google.com/app/newchat999999") is False
+    assert srv.state.session.turn_count == 0
+    assert srv.state.session.total_est_tokens(2000) == 0

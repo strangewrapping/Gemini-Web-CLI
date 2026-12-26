@@ -84,7 +84,12 @@ async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
                     looks_id = bool(raw_t and re.fullmatch(r"[0-9a-f]{12,}", raw_t, re.I))
                     title_now = saved_t if (looks_id and saved_t) else (raw_t or saved_t or _extract_conv_id(c.url))
                     preview_items = _build_preview_from_messages(ext_tr.get("messages"), limit=4)
-                    state.record_last_session(pid, c.url, title_now, turns=state.session.turn_count, ctx_pct=_compute_ctx_pct(), preview=preview_items)
+                    state.record_last_session(
+                        pid, c.url, title_now,
+                        turns=state.session.turn_count, ctx_pct=_compute_ctx_pct(), preview=preview_items,
+                        est_in=state.session.est_input_tokens, est_out=state.session.est_output_tokens,
+                        tool_cards=state.session.tool_card_count,
+                    )
                     state.last_resumed_session = {"ok": True, "title": title_now, "url": c.url, "turns": state.session.turn_count, "preview": preview_items, "ts": time.time()}
                     state._auto_resume_attempted = True
                     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
@@ -117,13 +122,15 @@ async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
                 if r_resp and r_resp.get("ok"):
                     item = r_resp.get("item") or {}
                     state.session.reset()
+                    resumed_url = str(item.get("url") or c.url or "")
+                    if resumed_url and hasattr(state, "restore_session_metrics_for_conv"):
+                        state.restore_session_metrics_for_conv(pid, resumed_url)
                     ctx_stats = r_resp.get("contextStats")
                     if isinstance(ctx_stats, dict) and int(ctx_stats.get("turns") or 0) > 0:
-                        state.session.turn_count = int(ctx_stats.get("turns") or 0)
-                        state.session.est_input_tokens = int(ctx_stats.get("estInTokens") or 0)
-                        state.session.est_output_tokens = int(ctx_stats.get("estOutTokens") or 0)
-                        state.session.tool_card_count = int(ctx_stats.get("toolCards") or 0)
-                    resumed_url = str(item.get("url") or c.url or "")
+                        state.session.turn_count = max(state.session.turn_count, int(ctx_stats.get("turns") or 0))
+                        state.session.est_input_tokens = max(state.session.est_input_tokens, int(ctx_stats.get("estInTokens") or 0))
+                        state.session.est_output_tokens = max(state.session.est_output_tokens, int(ctx_stats.get("estOutTokens") or 0))
+                        state.session.tool_card_count = max(state.session.tool_card_count, int(ctx_stats.get("toolCards") or 0))
                     raw_t = str(item.get("title") or "").strip()
                     saved_t = str((last_sess or {}).get("title") or "").strip()
                     looks_id = bool(raw_t and re.fullmatch(r"[0-9a-f]{12,}", raw_t, re.I))
@@ -131,7 +138,12 @@ async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
                     preview_items = await _fetch_conversation_preview(state, c, limit=4, ctx_stats=ctx_stats)
                     if resumed_url:
                         c.url = resumed_url
-                        state.record_last_session(pid, resumed_url, resumed_title, turns=state.session.turn_count, ctx_pct=_compute_ctx_pct(), preview=preview_items)
+                        state.record_last_session(
+                            pid, resumed_url, resumed_title,
+                            turns=state.session.turn_count, ctx_pct=_compute_ctx_pct(), preview=preview_items,
+                            est_in=state.session.est_input_tokens, est_out=state.session.est_output_tokens,
+                            tool_cards=state.session.tool_card_count,
+                        )
                     state.last_resumed_session = {"ok": True, "title": resumed_title, "url": resumed_url, "turns": state.session.turn_count, "preview": preview_items, "ts": time.time()}
                     state._auto_resume_attempted = True
                     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})

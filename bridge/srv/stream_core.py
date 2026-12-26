@@ -273,6 +273,9 @@ async def stream_turn_chunks(
                             pid_now, conv_url_now, turns=state.session.turn_count,
                             ctx_pct=1 if (state.session.turn_count > 0 and pct_now == 0) else pct_now,
                             preview=(prev_list + u_snip + a_snip)[-4:],
+                            est_in=state.session.est_input_tokens,
+                            est_out=state.session.est_output_tokens,
+                            tool_cards=state.session.tool_card_count,
                         )
                         schedule_post_turn_usage_sync(state, ext)
                     yield build_gemini_chunk(context_guard_footer(state), finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)
