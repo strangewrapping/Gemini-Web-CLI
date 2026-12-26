@@ -279,11 +279,13 @@ def build_status_bar(sess: Any) -> StyleAndTextTuples:
             q_col = pal["err"] if cur_rem <= 15 else (pal["warn"] if cur_rem <= 40 else pal["ok"])
             right.extend([(pal["dim"], " · "), (q_col, f"{cur_rem}% left" if is_en else f"余{cur_rem}%")])
         mcp_st_name = str(mcp_live.get("state") or "").lower()
-        if mcp_st_name in {"warm", "cold", "offline"}:
+        if mcp_st_name in {"warm", "cold", "auth_expired", "offline"}:
             if mcp_st_name == "warm":
                 m_col, m_lbl = pal["ok"], ("●MCP Live" if is_en else "●MCP热连")
             elif mcp_st_name == "cold":
                 m_col, m_lbl = pal["warn"], ("●MCP Wake" if is_en else "●MCP待唤醒")
+            elif mcp_st_name == "auth_expired":
+                m_col, m_lbl = pal["err"], ("●MCP Reauth" if is_en else "●MCP需重授权")
             else:
                 m_col, m_lbl = pal["err"], ("●MCP Off" if is_en else "●MCP离线")
             right.extend([(pal["dim"], " · "), (m_col, m_lbl)])
