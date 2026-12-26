@@ -235,23 +235,47 @@ class TuiSession:
         self.abort_confirm_until = now + 1.8
         self.show_toast("⚠ 1.8s 内再按一次 Esc / Ctrl+C 确认打断任务", duration_s=1.8)
 
-    def _enqueue_or_steer(self, display_text: str, expanded_text: str, *, steer: bool) -> None:
+    def _announce_and_abort_for_steer(self, display_text: str, *, from_queue: bool = False) -> None:
         is_en = get_language() == "en"
         preview = self.cli_mod._truncate_for_cols(display_text.replace("\n", " "), 76)
         is_lt = self.cli_mod.get_ui_theme() == "light"
+        c_hi = "1;38;2;190;24;93" if is_lt else "1;38;2;244;114;182"
+        c_txt = "38;2;63;63;70" if is_lt else "38;2;226;232;240"
+        if from_queue:
+            lbl = "Steer queued · interrupting & sending now:" if is_en else "排队转插话 · 正在打断当前生成并立即发送:"
+        else:
+            lbl = "Steer · interrupting & redirecting:" if is_en else "插话改向 · 正在打断当前生成并发送:"
+        self.transcript.append_ansi_lines(f"\033[{c_hi}m  ⚡  {lbl}\033[0m \033[{c_txt}m{preview}\033[0m")
+        self.show_toast("⚡  Interrupting to steer…" if is_en else "⚡  正在打断当前回复并插话…")
+        self.trigger_instant_abort()
+
+    def promote_queued_to_steer(self) -> bool:
+        """Promote the first queued message to immediate steer while busy."""
+        if not self.is_busy():
+            return False
+        with self.queue_lock:
+            if not self.pending_queue:
+                return False
+            first = self.pending_queue[0]
+            first["steer"] = True
+            disp = str(first.get("display") or "")
+        with self.busy_lock:
+            self.busy_state["steering"] = True
+        self._announce_and_abort_for_steer(disp, from_queue=True)
+        return True
+
+    def _enqueue_or_steer(self, display_text: str, expanded_text: str, *, steer: bool) -> None:
         if steer:
             with self.queue_lock:
                 self.pending_queue.insert(0, {"display": display_text, "expanded": expanded_text, "steer": True})
             with self.busy_lock:
                 self.busy_state["steering"] = True
-            c_hi = "1;38;2;190;24;93" if is_lt else "1;38;2;244;114;182"
-            c_txt = "38;2;63;63;70" if is_lt else "38;2;226;232;240"
-            lbl = "Steer · interrupting & redirecting:" if is_en else "插话改向 · 正在打断当前生成并发送:"
-            self.transcript.append_ansi_lines(f"\033[{c_hi}m  ⚡  {lbl}\033[0m \033[{c_txt}m{preview}\033[0m")
-            self.show_toast("⚡  Interrupting to steer…" if is_en else "⚡  正在打断当前回复并插话…")
-            self.trigger_instant_abort()
+            self._announce_and_abort_for_steer(display_text, from_queue=False)
             return
 
+        is_en = get_language() == "en"
+        preview = self.cli_mod._truncate_for_cols(display_text.replace("\n", " "), 76)
+        is_lt = self.cli_mod.get_ui_theme() == "light"
         with self.queue_lock:
             self.pending_queue.append({"display": display_text, "expanded": expanded_text, "steer": False})
             q_pos = len(self.pending_queue)
@@ -260,7 +284,7 @@ class TuiSession:
         lbl = f"Queued (#{q_pos} · sends after turn):" if is_en else f"已加入待发队列 (#{q_pos} · 本轮结束后自动发送):"
         self.transcript.append_ansi_lines(f"\033[{c_hi}m  ↳ {lbl}\033[0m \033[{c_txt}m{preview}\033[0m")
         self.show_toast(
-            f"Queued #{q_pos} (Alt+S to steer now)" if is_en else f"已排队 #{q_pos}（如需立刻插话请用 /steer 或 Alt+S）",
+            f"Queued #{q_pos} (Alt+S to steer now)" if is_en else f"已排队 #{q_pos}（按 Alt+S 或 /steer 可立刻插话）",
             duration_s=3.0,
         )
 
@@ -275,7 +299,8 @@ class TuiSession:
             steer_body = cleaned_send[6:].strip()
             steer_disp = cleaned_disp[6:].strip() if cleaned_disp.lower().startswith("/steer") else steer_body
             if not steer_body:
-                self.show_toast("用法: /steer <纠偏内容>（或输入文字后直接按 Alt+S）")
+                if not self.promote_queued_to_steer():
+                    self.show_toast("用法: /steer <纠偏内容>（或排队后直接按 Alt+S / 输入 /steer）")
                 return
             cleaned_send, cleaned_disp, force_steer = steer_body, (steer_disp or steer_body), True
 
@@ -396,7 +421,7 @@ class TuiSession:
 
             if next_item is not None:
                 if next_item.get("steer"):
-                    deadline_s = time.monotonic() + 3.5
+                    deadline_s = time.monotonic() + 6.0
                     while time.monotonic() < deadline_s:
                         time.sleep(0.25)
                         try:

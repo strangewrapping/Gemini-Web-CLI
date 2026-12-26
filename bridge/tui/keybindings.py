@@ -90,12 +90,15 @@ def build_keybindings(sess: Any) -> KeyBindings:
         sess.submit(text_to_send, expanded)
 
     @kb.add("escape", "s", eager=True)
+    @kb.add("escape", "S", eager=True)
     def _on_alt_s_steer(event) -> None:
         if sess.trace_overlay_open:
             return
         buf = event.current_buffer
         text_to_send = buf.text
         if not text_to_send.strip():
+            if not sess.promote_queued_to_steer():
+                sess.show_toast("输入插话内容后按 Alt+S，或先排队再按 Alt+S 立刻插话")
             return
         expanded = sess.paste.expand_chips(text_to_send)
         sess.paste.reset_last_collapsed()
