@@ -154,14 +154,16 @@
         const resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_LIST_MODELS', payload: msg });
         if (resp && resp.ok) {
           info.activeModel = resp.activeModel || info.activeModel;
+          if (resp.thinkingLevel !== undefined) info.thinkingLevel = resp.thinkingLevel;
           info.availableModels = resp.models || [];
         }
-        W.wsSend({ type: 'MODELS_LIST', requestId: msg.requestId || null, url: tab.url || '', activeModel: (resp && resp.activeModel) || info.activeModel || '', models: (resp && resp.models) || [], error: (resp && resp.error) || '' });
+        W.wsSend({ type: 'MODELS_LIST', requestId: msg.requestId || null, url: tab.url || '', activeModel: (resp && resp.activeModel) || info.activeModel || '', thinkingLevel: (resp && resp.thinkingLevel !== undefined) ? resp.thinkingLevel : (info.thinkingLevel || ''), models: (resp && resp.models) || [], error: (resp && resp.error) || '' });
       } else if (type === 'SWITCH_MODEL') {
         const resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_SWITCH_MODEL', payload: msg });
         if (resp && resp.ok && resp.activeModel) info.activeModel = resp.activeModel;
+        if (resp && resp.thinkingLevel !== undefined) info.thinkingLevel = resp.thinkingLevel;
         if (resp && Array.isArray(resp.models) && resp.models.length) info.availableModels = resp.models;
-        W.wsSend({ type: 'MODELS_LIST', requestId: msg.requestId || null, switched: !!(resp && resp.switched), activeModel: (resp && resp.activeModel) || info.activeModel || '', models: (resp && resp.models) || info.availableModels || [], error: (resp && resp.error) || '' });
+        W.wsSend({ type: 'MODELS_LIST', requestId: msg.requestId || null, switched: !!(resp && resp.switched), activeModel: (resp && resp.activeModel) || info.activeModel || '', thinkingLevel: (resp && resp.thinkingLevel !== undefined) ? resp.thinkingLevel : (info.thinkingLevel || ''), models: (resp && resp.models) || info.availableModels || [], error: (resp && resp.error) || '' });
       } else if (type === 'SWITCH_THINKING') {
         const resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_SWITCH_THINKING', payload: msg });
         if (resp && resp.thinkingLevel !== undefined) info.thinkingLevel = resp.thinkingLevel;

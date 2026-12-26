@@ -169,15 +169,31 @@ async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
                 pass
             await asyncio.sleep(1.2)
 
+    desired_model = str(state.config.get("preferred_model") or "").strip()
+    if desired_model and c.client_id in state.extensions and not state.turn_lock.locked():
+        cur_m_low = (c.active_model or "").strip().lower()
+        want_m_low = desired_model.lower()
+        if want_m_low not in cur_m_low and cur_m_low != want_m_low:
+            try:
+                sm_resp = await _run_dom_sync(state, state.send_ext_request(c, {"type": "SWITCH_MODEL", "target": desired_model}, timeout_s=15.0))
+                if isinstance(sm_resp, dict) and sm_resp.get("switched"):
+                    if sm_resp.get("activeModel"):
+                        c.active_model = str(sm_resp["activeModel"])
+                    if "thinkingLevel" in sm_resp:
+                        c.thinking_level = str(sm_resp.get("thinkingLevel") or "")
+                    await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+            except Exception:
+                pass
+
     desired_think = str(state.config.get("thinking_level") or "").strip().lower()
     if desired_think in {"low", "medium", "high", "auto"} and desired_mode == "chat" and c.client_id in state.extensions and not state.turn_lock.locked():
-        if not c.thinking_level:
-            c.thinking_level = desired_think
-            await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
         try:
             t_resp = await _run_dom_sync(state, state.send_ext_request(c, {"type": "SWITCH_THINKING", "target": desired_think}, timeout_s=12.0))
-            if t_resp and t_resp.get("ok") and t_resp.get("thinkingLevel"):
-                c.thinking_level = str(t_resp["thinkingLevel"])
+            if isinstance(t_resp, dict):
+                if t_resp.get("activeModel"):
+                    c.active_model = str(t_resp["activeModel"])
+                if "thinkingLevel" in t_resp:
+                    c.thinking_level = str(t_resp.get("thinkingLevel") or "")
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
         except Exception:
             pass

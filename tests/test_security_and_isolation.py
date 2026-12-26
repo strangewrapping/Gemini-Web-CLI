@@ -376,3 +376,47 @@ def test_lsm_restart_and_stop_capture_subprocess_stdio(tmp_path, monkeypatch):
     for c in calls:
         assert c["kwargs"].get("capture_output") is True
         assert c["kwargs"].get("stdin") is subprocess.DEVNULL
+
+
+def test_auto_model_never_falsely_displays_high_thinking():
+    import threading
+    from bridge import cli as cli_mod
+    from bridge.srv.ws_extension import _apply_hello_update
+    from bridge.tui.bars import build_status_bar
+
+    conn = server.ExtensionConnection(
+        ws=SimpleNamespace(),
+        client_id="ext_auto_1",
+        profile_id="default",
+        thinking_level="high",
+    )
+    dummy_state = SimpleNamespace(
+        config={"thinking_level": "high"},
+        session=server.SessionMetrics(),
+    )
+    _apply_hello_update(dummy_state, conn, {"activeModel": "自动", "thinkingLevel": ""})
+    assert conn.active_model == "自动"
+    assert conn.thinking_level == "", "empty thinkingLevel from page must clear stale 'high'"
+
+    sess = SimpleNamespace(
+        cli_mod=cli_mod,
+        state_lock=threading.Lock(),
+        state_cache={
+            "data": {
+                "ok": True,
+                "extension_connected": True,
+                "extension": {"active_model": "自动", "chat_mode": "Chat", "thinking_level": ""},
+                "config": {"permission_mode": "ask", "thinking_level": "high"},
+                "session": {"turn_count": 5, "context_pct": 10},
+                "usage": {},
+            }
+        },
+        mcp_status={},
+        toast_state={"text": "", "until": 0.0},
+        transcript=SimpleNamespace(follow_bottom=True),
+        is_busy=lambda: False,
+    )
+    rendered = "".join(t[1] for t in build_status_bar(sess))
+    assert "Gemini Auto" in rendered
+    assert "思考:高" not in rendered
+    assert "思考:自动" in rendered

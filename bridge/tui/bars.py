@@ -237,8 +237,11 @@ def build_status_bar(sess: Any) -> StyleAndTextTuples:
         model = sess.cli_mod.format_model_display(ext.get("active_model"))
         default_mode = str((cfg or {}).get("gemini_mode") or "chat").title()
         mode = ext.get("chat_mode") or default_mode
-        raw_think = ext.get("thinking_level") or (str((cfg or {}).get("thinking_level") or "") if mode.lower() == "chat" else "")
-        think_badge = format_think_badge(raw_think) or ("Default" if is_en else "默认")
+        is_auto_model = model.lower() == "gemini auto"
+        raw_think = str(ext.get("thinking_level") or "").strip()
+        if not raw_think and not ext and mode.lower() == "chat":
+            raw_think = str((cfg or {}).get("thinking_level") or "").strip()
+        think_badge = format_think_badge(raw_think) or (("Auto" if is_en else "自动") if is_auto_model else ("Default" if is_en else "默认"))
         think_prefix = "Think:" if is_en else "思考:"
         left.extend([
             (pal["dim"], " · "),
