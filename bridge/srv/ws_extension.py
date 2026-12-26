@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
-from .config_helpers import persist_config as save_config
+from .config_helpers import _extract_conv_id, persist_config as save_config
 from .state import ExtensionConnection
 from .ws_sync import initial_post_connect_sync
 
@@ -141,8 +141,12 @@ def _apply_hello_update(state: Any, conn: ExtensionConnection, msg: dict) -> Non
         conn.profile_id = str(msg["profileId"])
     if msg.get("tabId") is not None:
         conn.tab_id = msg.get("tabId")
+    prev_cid = _extract_conv_id(conn.url)
     if msg.get("url") is not None:
         conn.url = str(msg.get("url") or "")
+    new_cid = _extract_conv_id(conn.url)
+    if prev_cid and new_cid and prev_cid != new_cid:
+        state.session.reset()
     if msg.get("activeModel") is not None:
         conn.active_model = str(msg.get("activeModel") or "")
     if "thinkingLevel" in msg:
@@ -159,6 +163,8 @@ def _apply_hello_update(state: Any, conn: ExtensionConnection, msg: dict) -> Non
         conn.available_thinking_levels = [str(x) for x in msg["availableThinkingLevels"]]
     if isinstance(msg.get("aaStats"), dict):
         conn.aa_stats = msg["aaStats"]
+    if conn.url and hasattr(state, "restore_session_metrics_for_conv"):
+        state.restore_session_metrics_for_conv(conn.profile_id, conn.url)
     ctx_stats = msg.get("contextStats")
     if isinstance(ctx_stats, dict) and int(ctx_stats.get("turns") or 0) > 0:
         state.session.turn_count = max(state.session.turn_count, int(ctx_stats.get("turns") or 0))

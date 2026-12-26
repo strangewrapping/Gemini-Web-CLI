@@ -20,6 +20,14 @@ from bridge.features.updater import APP_VERSION as BRIDGE_VERSION, MIN_EXTENSION
 from bridge.media_store import MediaStore
 
 from .config_helpers import _extract_conv_id, _sanitize_title_text, load_config, load_or_create_token
+from .session_store import (
+    clear_pending_handoff as _clear_pending_handoff_impl,
+    get_last_session as _get_last_session_impl,
+    load_pending_handoff as _load_pending_handoff_impl,
+    record_last_session as _record_last_session_impl,
+    restore_session_metrics_for_conv as _restore_session_metrics_impl,
+    save_pending_handoff as _save_pending_handoff_impl,
+)
 
 logger = logging.getLogger("gemini_bridge")
 
@@ -122,53 +130,13 @@ class BridgeState:
         }
 
     def _load_pending_handoff(self) -> None:
-        p = _srv_path("PENDING_HANDOFF_PATH", self._default_root / "logs" / "pending_handoff.json")
-        if not p.exists():
-            return
-        try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and raw.get("profile_id") == self.active_profile_id():
-                brief = str(raw.get("brief") or "").strip()
-                if brief:
-                    self.session.pending_handoff_brief = brief
-                    self.session.last_handoff_path = str(raw.get("handoff_path") or "")
-                    if isinstance(raw.get("meta"), dict):
-                        self.session.last_handoff_meta = dict(raw["meta"])
-        except Exception:
-            pass
+        _load_pending_handoff_impl(self)
 
     def save_pending_handoff(self) -> None:
-        p = _srv_path("PENDING_HANDOFF_PATH", self._default_root / "logs" / "pending_handoff.json")
-        try:
-            if self.session.pending_handoff_brief:
-                p.write_text(
-                    json.dumps(
-                        {
-                            "profile_id": self.active_profile_id(),
-                            "brief": self.session.pending_handoff_brief,
-                            "handoff_path": self.session.last_handoff_path,
-                            "meta": self.session.last_handoff_meta,
-                            "updated_at": datetime.now().isoformat(timespec="seconds"),
-                        },
-                        ensure_ascii=False,
-                        indent=2,
-                    )
-                    + "\n",
-                    encoding="utf-8",
-                )
-            elif p.exists():
-                p.unlink(missing_ok=True)
-        except Exception as exc:
-            logger.debug("Failed to persist pending handoff: %s", exc)
+        _save_pending_handoff_impl(self)
 
     def clear_pending_handoff(self) -> None:
-        self.session.pending_handoff_brief = ""
-        p = _srv_path("PENDING_HANDOFF_PATH", self._default_root / "logs" / "pending_handoff.json")
-        try:
-            if p.exists():
-                p.unlink(missing_ok=True)
-        except Exception:
-            pass
+        _clear_pending_handoff_impl(self)
 
     def record_last_session(
         self,
@@ -179,52 +147,21 @@ class BridgeState:
         turns: Optional[int] = None,
         ctx_pct: Optional[int] = None,
         preview: Optional[List[Dict[str, str]]] = None,
+        est_in: Optional[int] = None,
+        est_out: Optional[int] = None,
+        tool_cards: Optional[int] = None,
     ) -> None:
-        cid = _extract_conv_id(url)
-        if not cid:
-            return
-        pid = (profile_id or self.active_profile_id() or "default").strip()
-        last_p = _srv_path("LAST_SESSION_PATH", self._default_root / "logs" / "last_session.json")
-        try:
-            data: Dict[str, Any] = {}
-            if last_p.exists():
-                loaded = json.loads(last_p.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    data = loaded
-            prev = data.get(pid) if isinstance(data.get(pid), dict) else {}
-            same_conv = prev.get("conv_id") == cid
-            clean_title = _sanitize_title_text(title, max_len=96) if title else (str(prev.get("title") or "") if same_conv else "")
-            final_turns = int(turns) if turns is not None else (int(prev.get("turns") or 0) if same_conv else 0)
-            final_pct = int(ctx_pct) if ctx_pct is not None else (int(prev.get("ctx_pct") or 0) if same_conv else 0)
-            if preview is not None:
-                final_preview = list(preview)[-4:]
-            elif same_conv and isinstance(prev.get("preview"), list):
-                final_preview = list(prev["preview"])[-4:]
-            else:
-                final_preview = []
-            data[pid] = {
-                "conv_id": cid, "url": str(url).strip(), "title": clean_title,
-                "turns": final_turns, "ctx_pct": final_pct, "preview": final_preview,
-                "updated_at": datetime.now().isoformat(timespec="seconds"),
-            }
-            last_p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        except Exception as exc:
-            logger.debug("Failed to record last session: %s", exc)
+        _record_last_session_impl(
+            self, profile_id, url, title,
+            turns=turns, ctx_pct=ctx_pct, preview=preview,
+            est_in=est_in, est_out=est_out, tool_cards=tool_cards,
+        )
 
     def get_last_session(self, profile_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        pid = (profile_id or self.active_profile_id() or "default").strip()
-        last_p = _srv_path("LAST_SESSION_PATH", self._default_root / "logs" / "last_session.json")
-        if not last_p.exists():
-            return None
-        try:
-            loaded = json.loads(last_p.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get(pid), dict):
-                entry = loaded[pid]
-                if entry.get("conv_id") or entry.get("url"):
-                    return dict(entry)
-        except Exception:
-            pass
-        return None
+        return _get_last_session_impl(self, profile_id)
+
+    def restore_session_metrics_for_conv(self, profile_id: Optional[str], url_or_conv_id: str) -> bool:
+        return _restore_session_metrics_impl(self, profile_id, url_or_conv_id)
 
     def active_profile_id(self) -> str:
         return str((self.config.get("profiles") or {}).get("active") or "default")

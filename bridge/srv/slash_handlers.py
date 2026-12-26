@@ -214,18 +214,33 @@ async def _handle_history(state: Any, ext: ExtensionConnection, target_chat: str
             return
         item = resp.get("item") or {}
         state.session.reset()
+        resumed_url = str(item.get("url") or ext.url or "")
+        pid_h = ext.profile_id or state.active_profile_id()
+        if resumed_url and hasattr(state, "restore_session_metrics_for_conv"):
+            state.restore_session_metrics_for_conv(pid_h, resumed_url)
         ctx_stats = resp.get("contextStats")
         if isinstance(ctx_stats, dict) and int(ctx_stats.get("turns") or 0) > 0:
-            state.session.turn_count = int(ctx_stats.get("turns") or 0)
-            state.session.est_input_tokens = int(ctx_stats.get("estInTokens") or 0)
-            state.session.est_output_tokens = int(ctx_stats.get("estOutTokens") or 0)
-            state.session.tool_card_count = int(ctx_stats.get("toolCards") or 0)
-        resumed_url = str(item.get("url") or ext.url or "")
+            state.session.turn_count = max(state.session.turn_count, int(ctx_stats.get("turns") or 0))
+            state.session.est_input_tokens = max(state.session.est_input_tokens, int(ctx_stats.get("estInTokens") or 0))
+            state.session.est_output_tokens = max(state.session.est_output_tokens, int(ctx_stats.get("estOutTokens") or 0))
+            state.session.tool_card_count = max(state.session.tool_card_count, int(ctx_stats.get("toolCards") or 0))
         resumed_title = str(item.get("title") or target_chat)
+        preview_items = await _fetch_conversation_preview(state, ext, limit=4, ctx_stats=ctx_stats)
         if resumed_url:
             ext.url = resumed_url
-            state.record_last_session(ext.profile_id or state.active_profile_id(), ext.url, resumed_title)
-        preview_items = await _fetch_conversation_preview(state, ext, limit=4, ctx_stats=ctx_stats)
+            cg_h = state.config.get("context_guard") or {}
+            t_card_h = int(cg_h.get("est_tokens_per_tool_card") or 2000)
+            hard_h = max(1, int(cg_h.get("hard_warn_tokens") or 250000))
+            pct_h = min(100, int(round(state.session.total_est_tokens(t_card_h) / hard_h * 100)))
+            state.record_last_session(
+                pid_h, ext.url, resumed_title,
+                turns=state.session.turn_count,
+                ctx_pct=1 if (state.session.turn_count > 0 and pct_h == 0) else pct_h,
+                preview=preview_items,
+                est_in=state.session.est_input_tokens,
+                est_out=state.session.est_output_tokens,
+                tool_cards=state.session.tool_card_count,
+            )
         state.last_resumed_session = {"ok": True, "title": resumed_title, "url": resumed_url, "turns": state.session.turn_count, "preview": preview_items, "ts": time.time()}
         await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
         p_lines = ["\n**最近对话摘录：**"] + [f"- **{'你' if pm.get('role') == 'user' else 'Gemini'}**: {pm.get('text', '')}" for pm in preview_items] if preview_items else []
