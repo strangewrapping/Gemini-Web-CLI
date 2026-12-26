@@ -144,8 +144,10 @@
 
   async function findGeminiTab(openIfMissing) {
     try {
+      if (W.ensureUsageTabIdLoaded) await W.ensureUsageTabIdLoaded();
       const tabs = await chrome.tabs.query({ url: ['https://gemini.google.com/*', 'https://*.gemini.google.com/*'] });
       const appTabs = (tabs || []).filter(function (t) {
+        if (W.isUsageMonitorTab && W.isUsageMonitorTab(t)) return false;
         return /^https:\/\/([^/]+\.)?gemini\.google\.com\/(?:u\/\d+\/)?app(?:[/?#]|$)/i.test(t.url || '');
       });
       if (appTabs.length) {
@@ -331,8 +333,12 @@
 
   async function dedupeBlankGeminiTabs() {
     try {
-      const tabs = await chrome.tabs.query({ url: ['https://gemini.google.com/app', 'https://gemini.google.com/app/'] });
-      if (tabs && tabs.length > 1) {
+      if (W.ensureUsageTabIdLoaded) await W.ensureUsageTabIdLoaded();
+      const rawTabs = await chrome.tabs.query({ url: ['https://gemini.google.com/app', 'https://gemini.google.com/app/'] });
+      const tabs = (rawTabs || []).filter(function (t) {
+        return !(W.isUsageMonitorTab && W.isUsageMonitorTab(t));
+      });
+      if (tabs.length > 1) {
         const keep = tabs.find(function (t) { return t.active; }) || tabs[0];
         for (const t of tabs) {
           if (t.id !== keep.id) { try { await chrome.tabs.remove(t.id); } catch (e) {} }
@@ -363,6 +369,12 @@
 
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (!msg || typeof msg !== 'object') return;
+    if (sender && sender.tab && W.isUsageMonitorTab && W.isUsageMonitorTab(sender.tab)) {
+      if (msg.type === 'BRIDGE_EVENT' || msg.type === 'AA_EVENT') {
+        sendResponse({ ok: true, ignored: true });
+        return true;
+      }
+    }
     if (msg.type === 'BRIDGE_EVENT' && msg.event) {
       const ev = msg.event;
       if (sender && sender.tab) {
@@ -392,6 +404,7 @@
   });
 
   chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
+    if (W.isUsageMonitorTab && (W.isUsageMonitorTab(tabId) || W.isUsageMonitorTab(tab))) return;
     if (changeInfo.status === 'complete' && tab && isGeminiAppUrl(tab.url)) {
       lastTabInfo.tabId = tabId;
       lastTabInfo.url = tab.url;

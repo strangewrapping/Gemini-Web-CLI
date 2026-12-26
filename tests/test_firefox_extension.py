@@ -81,6 +81,12 @@ def test_background_js_syntax():
         assert res.returncode == 0, f"Syntax error in {js_path}: {res.stderr}"
 
 
+def test_persistent_usage_monitor_tab():
+    script = ROOT / "tests" / "test_usage_monitor_tab.cjs"
+    res = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=15)
+    assert res.returncode == 0, f"test_usage_monitor_tab.cjs failed:\n{res.stdout}\n{res.stderr}"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell script execution test")
 def test_build_firefox_ext_script():
     assert BUILD_SCRIPT.is_file(), "scripts/build-firefox-ext.sh must exist"

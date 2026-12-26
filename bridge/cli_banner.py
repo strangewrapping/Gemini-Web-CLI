@@ -118,7 +118,10 @@ def print_banner(console: Console, base_url: str, st: Optional[Dict[str, Any]], 
     is_en = get_language(cfg) == "en"
 
     model = format_model_display(ext.get("active_model"))
-    raw_think = ext.get("thinking_level") or str(cfg.get("thinking_level") or "")
+    is_auto_model = model.lower() == "gemini auto"
+    raw_think = str(ext.get("thinking_level") or "").strip() if ext else str(cfg.get("thinking_level") or "").strip()
+    if not raw_think and is_auto_model:
+        raw_think = "auto"
     think_map = (
         {"low": "Low", "medium": "Med", "high": "High", "auto": "Auto", "低": "Low", "中": "Med", "高": "High", "自动": "Auto"}
         if is_en

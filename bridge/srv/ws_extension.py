@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
+from .config_helpers import persist_config as save_config
 from .state import ExtensionConnection
 from .ws_sync import initial_post_connect_sync
 
@@ -82,7 +83,7 @@ def register_ws_routes(app: FastAPI, state: Any, static_dir: Path, trusted_origi
                     continue
 
                 if mtype in _ACK_MSG_TYPES:
-                    _apply_ack_update(conn, mtype, msg)
+                    _apply_ack_update(state, conn, mtype, msg)
                     req_id = msg.get("requestId")
                     if req_id and req_id in state.pending_requests and not state.pending_requests[req_id].done():
                         state.pending_requests[req_id].set_result(msg)
@@ -144,10 +145,10 @@ def _apply_hello_update(state: Any, conn: ExtensionConnection, msg: dict) -> Non
         conn.url = str(msg.get("url") or "")
     if msg.get("activeModel") is not None:
         conn.active_model = str(msg.get("activeModel") or "")
-    if msg.get("thinkingLevel"):
+    if "thinkingLevel" in msg:
         conn.thinking_level = str(msg.get("thinkingLevel") or "")
-    elif not conn.thinking_level and state.config.get("thinking_level"):
-        conn.thinking_level = str(state.config.get("thinking_level") or "")
+    elif conn.active_model.strip().lower() in {"auto", "自动", "gemini auto"}:
+        conn.thinking_level = ""
     if msg.get("chatMode"):
         inc = str(msg.get("chatMode"))
         if not (conn.chat_mode == "Task" and inc == "Chat" and conn.url and not conn.url.rstrip("/").endswith("/app")):
@@ -177,17 +178,27 @@ def _apply_hello_update(state: Any, conn: ExtensionConnection, msg: dict) -> Non
         conn.capabilities = dict(msg["capabilities"])
 
 
-def _apply_ack_update(conn: ExtensionConnection, mtype: str, msg: dict) -> None:
+def _apply_ack_update(state: Any, conn: ExtensionConnection, mtype: str, msg: dict) -> None:
     if mtype == "MODELS_LIST":
         if msg.get("url"):
             conn.url = str(msg["url"])
         if msg.get("activeModel"):
             conn.active_model = str(msg["activeModel"])
+        if "thinkingLevel" in msg:
+            conn.thinking_level = str(msg.get("thinkingLevel") or "")
+        elif conn.active_model.strip().lower() in {"auto", "自动", "gemini auto"}:
+            conn.thinking_level = ""
         if isinstance(msg.get("models"), list) and msg["models"]:
             conn.available_models = [str(x) for x in msg["models"]]
+        if msg.get("switched") and conn.active_model:
+            state.config["preferred_model"] = conn.active_model
+            try:
+                save_config(state.config)
+            except Exception:
+                pass
     elif mtype == "THINKING_RESULT":
-        if msg.get("thinkingLevel"):
-            conn.thinking_level = str(msg["thinkingLevel"])
+        if "thinkingLevel" in msg:
+            conn.thinking_level = str(msg.get("thinkingLevel") or "")
         if msg.get("activeModel"):
             conn.active_model = str(msg["activeModel"])
         if isinstance(msg.get("levels"), list) and msg["levels"]:

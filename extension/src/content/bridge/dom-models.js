@@ -20,14 +20,14 @@
     for (const sel of selectors) {
       const list = document.querySelectorAll(sel);
       for (const btn of list) {
-        if (!D.isVisible(btn)) continue;
+        if (!D.isCssVisible(btn)) continue;
         const txt = D.normText(btn.textContent);
         if (txt && txt.length <= 50) return btn;
       }
     }
     const btns = document.querySelectorAll('button');
     for (const btn of btns) {
-      if (!D.isVisible(btn)) continue;
+      if (!D.isCssVisible(btn)) continue;
       const txt = D.normText(btn.textContent);
       if (/^(Fast|Thinking|Pro|Flash|2\.5\s*(Pro|Flash)|3\.\d+|Gemini\s*\d|快速|思考|专业)/i.test(txt) && txt.length <= 40) {
         return btn;
@@ -117,8 +117,8 @@
       });
     }
     for (const el of allCandidates) {
-      if (!D.isVisible(el)) continue;
-      if (allCandidates.some(function (other) { return other !== el && el.contains(other) && D.isVisible(other); })) {
+      if (!D.isCssVisible(el)) continue;
+      if (allCandidates.some(function (other) { return other !== el && el.contains(other) && D.isCssVisible(other); })) {
         continue;
       }
       const iconTexts = Array.from(el.querySelectorAll('mat-icon, .mat-icon'))
@@ -212,12 +212,13 @@
   async function listModels() {
     const btn = findModelPickerButton();
     const current = getActiveModelLabel();
+    const curThink = getActiveThinkingLevel();
     if (!btn) {
-      return { ok: false, activeModel: current, models: [], error: 'Model picker button not found on page.' };
+      return { ok: false, activeModel: current, thinkingLevel: curThink, models: [], error: 'Model picker button not found on page.' };
     }
     try {
       const items = await openModelPickerMenu(btn);
-      return { ok: true, activeModel: current, models: items.map(function (it) { return it.label; }) };
+      return { ok: true, activeModel: current, thinkingLevel: curThink, models: items.map(function (it) { return it.label; }) };
     } finally {
       await closeVisibleMenus();
     }
@@ -262,7 +263,7 @@
     ];
     for (const sel of selectors) {
       for (const btn of document.querySelectorAll(sel)) {
-        if (D.isVisible(btn)) return btn;
+        if (D.isCssVisible(btn)) return btn;
       }
     }
     return null;
