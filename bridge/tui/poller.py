@@ -21,9 +21,18 @@ def start_background_threads(sess: Any, stop_ev: threading.Event) -> None:
             if stop_ev.is_set():
                 break
             st = sess.cli_mod.fetch_state(sess.client, sess.base_url)
+            mcp_st: dict = {}
+            try:
+                rm = sess.client.get(f"{sess.base_url}/api/mcp/status", timeout=1.0)
+                if rm.status_code == 200:
+                    mcp_st = (rm.json() or {}).get("mcp") or {}
+            except Exception:
+                pass
             with sess.state_lock:
                 sess.state_cache["data"] = st
                 sess.state_cache["ts"] = time.monotonic()
+                if mcp_st:
+                    sess.mcp_status = mcp_st
             need_redraw = False
             if isinstance(st, dict):
                 ui_cfg = (st.get("config") or {}).get("ui") if isinstance(st.get("config"), dict) else None
@@ -71,7 +80,7 @@ def start_background_threads(sess: Any, stop_ev: threading.Event) -> None:
                     int(sess_st.get("turn_count") or 0),
                     int(sess_st.get("context_pct") or 0),
                     off.get("currentPct"),
-                    sess.cli_mod._read_solo_lsm_badge(),
+                    (mcp_st.get("state"), mcp_st.get("pid"), mcp_st.get("mode")) if mcp_st else sess.cli_mod._read_solo_lsm_badge(),
                 )
             else:
                 sig = None

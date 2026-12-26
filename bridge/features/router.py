@@ -163,13 +163,13 @@ class FeatureRouter:
             return True, None
 
         if cmd == "/lsm":
-            self._handle_lsm(arg, console)
+            self._handle_lsm(arg, console, client=client, base_url=base_url)
             return True, None
 
         if cmd == "/mcp":
             sub_tok = (arg.split(" ", 1)[0].lower() if arg else "")
-            if not arg or sub_tok in {"status", "url", "token", "pin", "start", "restart", "stop"}:
-                self._handle_lsm(arg or "status", console)
+            if not arg or sub_tok in {"status", "mode", "url", "token", "pin", "start", "restart", "stop"}:
+                self._handle_lsm(arg or "status", console, client=client, base_url=base_url)
                 return True, None
             return False, None
 
@@ -255,8 +255,8 @@ class FeatureRouter:
     def _copy_to_clipboard(self, text: str) -> bool:
         return copy_to_clipboard(text)
 
-    def _handle_lsm(self, arg: str, console: Console) -> None:
-        handle_lsm_command(self.cwd, arg, console)
+    def _handle_lsm(self, arg: str, console: Console, *, client: Any = None, base_url: str = "") -> None:
+        handle_lsm_command(self.cwd, arg, console, client=client, base_url=base_url)
 
     @staticmethod
     def _is_safe_lsm_workspace(target: Path) -> bool:

@@ -14,9 +14,13 @@ from bridge.features.callback import run_directed_callback
 
 from .config_helpers import _RESERVED_APP_SEGMENTS, _extract_conv_id, _format_title_prefix, _sanitize_title_text
 from .handoff import perform_handoff
+from .mcp_health import get_mcp_link_status
 
 
 def register_session_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
+    @app.get("/api/mcp/status")
+    async def api_mcp_status(force: bool = False) -> JSONResponse:
+        return JSONResponse({"ok": True, "mcp": get_mcp_link_status(state, probe_http=True, force_probe=force)})
     @app.post("/api/session/new")
     async def api_new_chat(request: Request) -> JSONResponse:
         require_existing_tab = False

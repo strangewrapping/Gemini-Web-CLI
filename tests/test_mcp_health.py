@@ -1,0 +1,180 @@
+"""Tests for live Local Shell MCP health monitoring, smart auto-wake, and disconnect auto-retry."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from fastapi.testclient import TestClient
+
+from bridge import cli as cli_mod
+from bridge import server
+from bridge.srv import mcp_health
+from bridge.tui.bars import build_status_bar
+
+
+def _write_session(lsm_root, *, pid: int, port: int = 55123, provider: str = "tailscale"):
+    rt = lsm_root / "runtime"
+    rt.mkdir(parents=True, exist_ok=True)
+    (rt / "session.json").write_text(
+        json.dumps(
+            {
+                "lsm_pid": pid,
+                "local_url": f"http://127.0.0.1:{port}",
+                "mcp_url": "https://example.ts.net/mcp",
+                "tunnel_provider": provider,
+                "workspace_root": str(lsm_root),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_mcp_link_status_transitions_cold_warm_restarted_idle_and_offline(tmp_path, monkeypatch):
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    cur_pid = os.getpid()
+    _write_session(tmp_path, pid=cur_pid)
+
+    health_ok = {"val": True}
+    monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: health_ok["val"])
+
+    dummy = SimpleNamespace(
+        config={"permission_mode": "ask", "mcp_prefix": {"mode": "smart", "smart_idle_ttl_s": 60}},
+        resolve_prefix_settings=lambda: dummy.config["mcp_prefix"],
+    )
+
+    # 1) Fresh session -> cold (session_cold) -> smart auto-attaches
+    st1 = mcp_health.get_mcp_link_status(dummy)
+    assert st1["state"] == "cold" and st1["reason"] == "session_cold"
+    assert mcp_health.should_auto_attach_mcp(dummy) == (True, "session_cold")
+
+    # 2) After successful tool/handshake -> warm -> smart skips @chip
+    mcp_health.mark_mcp_warm(dummy, pid=cur_pid)
+    st2 = mcp_health.get_mcp_link_status(dummy)
+    assert st2["state"] == "warm"
+    assert mcp_health.should_auto_attach_mcp(dummy) == (False, "warm")
+
+    # 3) LSM restarted (PID changed) -> cold (lsm_restarted) -> smart auto-attaches once
+    other_pid = cur_pid + 999999
+    _write_session(tmp_path, pid=other_pid)
+    monkeypatch.setattr(mcp_health, "_is_pid_alive", lambda p: p == other_pid)
+    st3 = mcp_health.get_mcp_link_status(dummy)
+    assert st3["state"] == "cold" and st3["reason"] == "lsm_restarted"
+    assert mcp_health.should_auto_attach_mcp(dummy) == (True, "lsm_restarted")
+
+    # 4) Readonly mode never auto-attaches MCP
+    dummy.config["permission_mode"] = "readonly"
+    assert mcp_health.should_auto_attach_mcp(dummy) == (False, "readonly")
+    dummy.config["permission_mode"] = "ask"
+
+    # 5) Idle timeout transitions warm -> cold
+    mcp_health.mark_mcp_warm(dummy, pid=other_pid)
+    dummy._mcp_tracker["last_warm_ts"] -= 120.0
+    st4 = mcp_health.get_mcp_link_status(dummy)
+    assert st4["state"] == "cold" and st4["reason"] == "idle_timeout"
+
+    # 6) /healthz failure -> offline -> never auto-attaches
+    health_ok["val"] = False
+    st5 = mcp_health.get_mcp_link_status(dummy)
+    assert st5["state"] == "offline" and st5["reason"] == "healthz_failed"
+    assert mcp_health.should_auto_attach_mcp(dummy) == (False, "offline")
+
+
+def test_mcp_disconnect_detection_and_auto_retry_once(tmp_path, monkeypatch):
+    assert mcp_health.is_mcp_disconnect_reply("Local Shell Mcp 会话目前处于断开/终止状态，我这边无法直接调用。", 0) is True
+    assert mcp_health.is_mcp_disconnect_reply("Local Shell Mcp 当前返回 401 Unauthorized，鉴权状态未就绪。", 0) is True
+    assert mcp_health.is_mcp_disconnect_reply("Local Shell Mcp 会话目前处于断开/终止状态", 1) is False
+    assert mcp_health.is_mcp_disconnect_reply("已完成 Docker 部署配置并通过全部检查。", 0) is False
+
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    cur_pid = os.getpid()
+    _write_session(tmp_path, pid=cur_pid)
+    monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
+
+    ext = server.ExtensionConnection(
+        ws=SimpleNamespace(send_text=AsyncMock()),
+        client_id="ext_mcp_retry",
+        profile_id="default",
+        url="https://gemini.google.com/app/conv999",
+        active_model="Neon",
+        editor_ready=True,
+    )
+    monkeypatch.setattr(server.state, "extensions", {"ext_mcp_retry": ext})
+    monkeypatch.setattr(
+        server.state,
+        "config",
+        {
+            "profiles": {"active": "default", "items": {"default": {}}},
+            "permission_mode": "ask",
+            "mcp_prefix": {"mode": "manual", "auto_retry_on_disconnect": True},
+        },
+    )
+    monkeypatch.setattr(server.state, "turn_lock", asyncio.Lock())
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(server.state, "record_last_session", lambda *a, **kw: None)
+
+    calls: list[bool] = []
+
+    async def fake_exec(_ext, _prompt, _imgs, **kw):
+        calls.append(bool(kw.get("apply_prefix")))
+        if len(calls) == 1:
+            txt = "Local Shell Mcp 会话目前处于断开/终止状态，无法读取文件。"
+            yield {"kind": "delta", "text": txt}
+            yield {"kind": "done", "final_text": txt, "tool_cards": 0, "in_tokens": 5, "out_tokens": 10}
+        else:
+            txt = "重连成功，已完成部署。"
+            yield {"kind": "delta", "text": txt}
+            yield {"kind": "done", "final_text": txt, "tool_cards": 1, "in_tokens": 5, "out_tokens": 12}
+
+    monkeypatch.setattr(server, "execute_web_turn", fake_exec)
+    body = {"contents": [{"role": "user", "parts": [{"text": "帮我部署吧"}]}]}
+
+    async def collect():
+        return [ch async for ch in server.stream_turn_chunks(body, "gemini-web")]
+
+    chunks = asyncio.run(collect())
+    assert calls == [False, True], "must auto-retry exactly once with apply_prefix=True"
+    assert any(
+        isinstance(c.get("bridgeEvent"), dict) and c["bridgeEvent"].get("stage") == "mcp_auto_retry"
+        for c in chunks
+    )
+    assert mcp_health.get_mcp_link_status(server.state)["state"] == "warm"
+
+
+def test_tui_status_bar_renders_live_mcp_states_and_api_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    _write_session(tmp_path, pid=os.getpid())
+    monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
+
+    with TestClient(server.app) as client:
+        r = client.get("/api/mcp/status")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["ok"] is True
+        assert data["mcp"]["state"] in {"warm", "cold"}
+
+    for state_name, expected in (("warm", "●MCP热连"), ("cold", "●MCP待唤醒"), ("offline", "●MCP离线")):
+        sess = SimpleNamespace(
+            cli_mod=cli_mod,
+            state_lock=threading.Lock(),
+            state_cache={
+                "data": {
+                    "ok": True,
+                    "extension_connected": True,
+                    "extension": {"active_model": "Neon", "chat_mode": "Chat", "thinking_level": "high"},
+                    "config": {"permission_mode": "ask"},
+                    "session": {"turn_count": 3, "context_pct": 12},
+                    "usage": {},
+                }
+            },
+            mcp_status={"state": state_name},
+            toast_state={"text": "", "until": 0.0},
+            transcript=SimpleNamespace(follow_bottom=True),
+            is_busy=lambda: False,
+        )
+        rendered = "".join(t[1] for t in build_status_bar(sess))
+        assert expected in rendered

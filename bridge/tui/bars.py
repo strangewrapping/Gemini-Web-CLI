@@ -214,6 +214,7 @@ def build_workspace_bar(sess: Any) -> StyleAndTextTuples:
 def build_status_bar(sess: Any) -> StyleAndTextTuples:
     with sess.state_lock:
         st = sess.state_cache.get("data")
+        mcp_live = dict(getattr(sess, "mcp_status", None) or {})
     busy = sess.is_busy()
     cols = max(40, shutil.get_terminal_size((100, 30)).columns)
     pal = sess.cli_mod.theme_colors()
@@ -277,10 +278,20 @@ def build_status_bar(sess: Any) -> StyleAndTextTuples:
             cur_rem = max(0, int(100 - cur_pct))
             q_col = pal["err"] if cur_rem <= 15 else (pal["warn"] if cur_rem <= 40 else pal["ok"])
             right.extend([(pal["dim"], " · "), (q_col, f"{cur_rem}% left" if is_en else f"余{cur_rem}%")])
-        lsm_badge = sess.cli_mod._read_solo_lsm_badge()
-        if lsm_badge:
-            short_lsm = ("MCP" if "固定" in lsm_badge else "MCP-Tmp") if is_en else ("MCP固定" if "固定" in lsm_badge else "MCP临时")
-            right.extend([(pal["dim"], " · "), (pal["accent"], short_lsm)])
+        mcp_st_name = str(mcp_live.get("state") or "").lower()
+        if mcp_st_name in {"warm", "cold", "offline"}:
+            if mcp_st_name == "warm":
+                m_col, m_lbl = pal["ok"], ("●MCP Live" if is_en else "●MCP热连")
+            elif mcp_st_name == "cold":
+                m_col, m_lbl = pal["warn"], ("●MCP Wake" if is_en else "●MCP待唤醒")
+            else:
+                m_col, m_lbl = pal["err"], ("●MCP Off" if is_en else "●MCP离线")
+            right.extend([(pal["dim"], " · "), (m_col, m_lbl)])
+        else:
+            lsm_badge = sess.cli_mod._read_solo_lsm_badge()
+            if lsm_badge:
+                short_lsm = ("MCP" if "固定" in lsm_badge else "MCP-Tmp") if is_en else ("MCP固定" if "固定" in lsm_badge else "MCP临时")
+                right.extend([(pal["dim"], " · "), (pal["accent"], short_lsm)])
         right.append((pal["muted"], " "))
     else:
         right = [(pal["muted"], "/help ")]

@@ -63,7 +63,14 @@ def _safe_error_tail(proc: subprocess.CompletedProcess[str], max_lines: int = 4)
     return "\n".join(safe[-max_lines:])
 
 
-def handle_lsm_command(cwd: Path, arg: str, console: Console) -> None:
+def handle_lsm_command(
+    cwd: Path,
+    arg: str,
+    console: Console,
+    *,
+    client: Any = None,
+    base_url: str = "",
+) -> None:
     lsm_base = Path(os.environ.get("LSM_STANDALONE_ROOT", r"D:\LSM-Standalone"))
     sess_path = lsm_base / "runtime" / "session.json"
     tok_path = lsm_base / "runtime" / "current-bearer.token"
@@ -71,7 +78,38 @@ def handle_lsm_command(cwd: Path, arg: str, console: Console) -> None:
     start_ps1 = lsm_base / "Start-Solo-MCP.ps1"
     stop_ps1 = lsm_base / "Stop-Solo-MCP.ps1"
 
-    sub = (arg or "status").strip().lower()
+    parts = (arg or "status").strip().split(None, 1)
+    sub = parts[0].lower() if parts else "status"
+    sub_arg = parts[1].strip().lower() if len(parts) > 1 else ""
+
+    if sub == "mode":
+        valid = {"smart": "智能按需唤醒（热连秒发 / 断连或冷启动自动挂一次）", "manual": "手动（仅 /mcp 挂载）", "first_turn": "仅新会话首轮", "always": "每轮都挂载"}
+        if not sub_arg:
+            cur_mode = "unknown"
+            if client is not None and base_url:
+                try:
+                    rm = client.get(f"{base_url}/api/mcp/status", timeout=2.0)
+                    if rm.status_code == 200:
+                        cur_mode = str(((rm.json() or {}).get("mcp") or {}).get("mode") or "unknown")
+                except Exception:
+                    pass
+            console.print(f"[bold #60a5fa]当前 MCP 挂载模式:[/] [bold #22c55e]{cur_mode}[/]  [#94a3b8]· 可选: smart | manual | first_turn | always[/]")
+            return
+        if sub_arg not in valid:
+            console.print("[#eab308]用法: /mcp mode <smart|manual|first_turn|always>[/]")
+            return
+        if client is None or not base_url:
+            console.print("[#ef4444]桥接客户端未就绪，无法更新 MCP 模式。[/]")
+            return
+        try:
+            rcfg = client.post(f"{base_url}/api/config", json={"mcp_prefix": {"mode": sub_arg}}, timeout=6.0)
+            if rcfg.status_code == 200:
+                console.print(f"[#22c55e]✓ 已切换 MCP 挂载模式为 [bold]{sub_arg}[/]：{valid[sub_arg]}[/]")
+            else:
+                console.print(f"[#ef4444]切换失败 (HTTP {rcfg.status_code})[/]")
+        except Exception as exc:
+            console.print(f"[#ef4444]切换失败: {exc}[/]")
+        return
     if sub in {"restart", "start"}:
         if not start_ps1.exists():
             console.print(f"[#ef4444]未找到 {start_ps1}[/]")
@@ -167,13 +205,30 @@ def handle_lsm_command(cwd: Path, arg: str, console: Console) -> None:
         else ("Cloudflare Quick Tunnel (临时域名)" if provider == "cloudflare" else provider)
     )
     tunnel_pid_str = f", Tunnel PID {sess.get('cloudflared_pid')}" if sess.get("cloudflared_pid") else ""
+    live_line = ""
+    if client is not None and base_url:
+        try:
+            rm = client.get(f"{base_url}/api/mcp/status?force=true", timeout=2.5)
+            if rm.status_code == 200:
+                m = (rm.json() or {}).get("mcp") or {}
+                st_map = {
+                    "warm": "[bold #22c55e]● 热连中 (直接说话即可，无需 /mcp)[/]",
+                    "cold": "[bold #eab308]● 待唤醒 (下轮将自动挂载一次 @Local Shell Mcp)[/]",
+                    "offline": "[bold #ef4444]● 离线 (/healthz 未响应，请执行 /mcp restart)[/]",
+                }
+                st_txt = st_map.get(str(m.get("state") or ""), str(m.get("state") or "unknown"))
+                idle_txt = f" · 空闲 {m['idle_s']}s" if isinstance(m.get("idle_s"), int) else ""
+                live_line = f"[bold #60a5fa]Link     :[/] {st_txt}{idle_txt}  ([#94a3b8]模式: {m.get('mode', '?')}[/])\n"
+        except Exception:
+            pass
     console.print(
         Panel(
+            f"{live_line}"
             f"[bold #60a5fa]Workspace:[/] {sess.get('workspace_root')}\n"
             f"[bold #60a5fa]Tunnel   :[/] {provider_label}\n"
             f"[bold #60a5fa]MCP URL  :[/] [bold #7dd3fc]{sess.get('mcp_url')}[/]\n"
             f"[bold #60a5fa]Local    :[/] {sess.get('local_url')} (PID {sess.get('lsm_pid')}{tunnel_pid_str})\n"
-            f"[#94a3b8]快捷命令: /lsm url (复制地址) · /lsm token (复制Token) · /lsm pin (复制PIN) · /lsm restart · /lsm stop[/]",
+            f"[#94a3b8]快捷命令: /mcp mode smart|manual · /mcp status · /mcp url · /mcp pin · /mcp restart · /mcp stop[/]",
             title="[bold #22c55e]Solo local-shell-mcp 状态[/]",
             border_style="#334155",
         )

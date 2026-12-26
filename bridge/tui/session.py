@@ -32,6 +32,7 @@ class TuiSession:
 
         self.state_lock = threading.Lock()
         self.state_cache: Dict[str, Any] = {"data": cli_mod.fetch_state(client, base_url), "ts": time.monotonic()}
+        self.mcp_status: Dict[str, Any] = {}
         cfg = (self.state_cache["data"] or {}).get("config") if isinstance(self.state_cache["data"], dict) else None
         if cfg:
             set_language(get_language(cfg))
