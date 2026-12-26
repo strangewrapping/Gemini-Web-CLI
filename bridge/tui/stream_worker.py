@@ -122,15 +122,47 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                             has_output = True
                             emit_tool_event(sess, b_ev, started_at, emitted_tool_keys)
                             continue
-                        if isinstance(b_ev, dict) and b_ev.get("type") == "TURN_STAGE" and b_ev.get("stage") == "chip_fallback":
-                            chip_fallback_used = True
+                        if isinstance(b_ev, dict) and b_ev.get("type") == "TURN_STAGE":
+                            stg = str(b_ev.get("stage") or "")
                             w_c = "38;2;180;83;9" if sess.cli_mod.get_ui_theme() == "light" else "38;2;251;191;36"
+                            c_c = "38;2;37;99;235" if sess.cli_mod.get_ui_theme() == "light" else "38;2;56;189;248"
                             m_c = "38;2;82;82;91" if sess.cli_mod.get_ui_theme() == "light" else "38;2;148;163;184"
-                            sess.transcript.append_ansi_lines(
-                                f"  \033[1;{w_c}m⚠  MCP 芯片未弹出\033[0m \033[{m_c}m已降级为纯文本前缀（首次冷加载较慢，如未触发工具请重发一次）\033[0m"
-                            )
-                            sess.invalidate()
-                            continue
+                            if stg == "chip_fallback":
+                                chip_fallback_used = True
+                                sess.transcript.append_ansi_lines(
+                                    f"  \033[1;{w_c}m⚠  MCP 芯片未弹出\033[0m \033[{m_c}m已降级为纯文本前缀（首次冷加载较慢，如未触发工具请重发一次）\033[0m"
+                                )
+                                sess.invalidate()
+                                continue
+                            if stg == "mcp_auto_wake":
+                                rsn_map = {
+                                    "lsm_restarted": "LSM 刚重启",
+                                    "idle_timeout": "闲置超时",
+                                    "after_disconnect": "上轮断开",
+                                    "session_cold": "首轮建连",
+                                }
+                                rsn_lbl = rsn_map.get(str(b_ev.get("detail") or ""), "待唤醒")
+                                sess.transcript.append_ansi_lines(
+                                    f"  \033[1;{c_c}m⚡  MCP 智能唤醒\033[0m \033[{m_c}m（{rsn_lbl}，本轮自动挂载 @Local Shell Mcp，热连后将直接秒发）\033[0m"
+                                )
+                                sess.invalidate()
+                                continue
+                            if stg == "mcp_auto_retry":
+                                streamer.flush()
+                                has_answer = False
+                                thought_buf = ""
+                                thought_steps = []
+                                emitted_milestones.clear()
+                                answer_chunks.clear()
+                                sess.transcript.append_ansi_lines("")
+                                sess.transcript.append_ansi_lines(
+                                    f"  \033[1;{w_c}m↻  MCP 会话已断开\033[0m \033[{m_c}m正在自动补挂 @Local Shell Mcp 重连并重试本轮…\033[0m"
+                                )
+                                with sess.busy_lock:
+                                    sess.busy_state["phase"] = "Reconnecting"
+                                    sess.busy_state["detail"] = "Local Shell Mcp"
+                                sess.invalidate()
+                                continue
 
                         for cand in frame.get("candidates") or []:
                             for part in (cand.get("content") or {}).get("parts") or []:

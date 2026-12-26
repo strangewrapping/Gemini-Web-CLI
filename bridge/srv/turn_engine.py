@@ -14,19 +14,30 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from bridge.gemini_sse import estimate_tokens
 
 from .config_helpers import _extract_conv_id
+from .mcp_health import should_auto_attach_mcp
 from .state import ExtensionConnection
 
 logger = logging.getLogger("gemini_bridge")
 _USAGE_SYNC_INFLIGHT = False
 
 
-def _should_apply_prefix(state: Any, override: Optional[bool]) -> bool:
+def _resolve_prefix_decision(state: Any, override: Optional[bool]) -> tuple[bool, str]:
+    """Return (apply_prefix, auto_wake_reason). auto_wake_reason is non-empty only when smart mode auto-attaches."""
     if override is not None:
-        return override
-    mode = str(state.resolve_prefix_settings().get("mode") or "always").lower()
+        return override, ""
+    mode = str(state.resolve_prefix_settings().get("mode") or "smart").lower()
     if mode == "always":
-        return True
-    return state.session.turn_count == 0 if mode == "first_turn" else False
+        return True, ""
+    if mode == "first_turn":
+        return (state.session.turn_count == 0), ""
+    if mode == "smart":
+        should_attach, reason = should_auto_attach_mcp(state)
+        return should_attach, (reason if should_attach else "")
+    return False, ""
+
+
+def _should_apply_prefix(state: Any, override: Optional[bool]) -> bool:
+    return _resolve_prefix_decision(state, override)[0]
 
 
 def _reconcile_final_tail(out_text_acc: str, final_text: str) -> str:

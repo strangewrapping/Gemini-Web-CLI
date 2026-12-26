@@ -54,7 +54,10 @@ _PERM_SUBS: list[Tuple[str, str]] = [
     ("auto", "[自动] 开启 Always Allow 全自动执行"),
 ]
 _MCP_LSM_SUBS: list[Tuple[str, str]] = [
-    ("status", "查看工作区、固定域名与进程状态"),
+    ("status", "查看工作区、实时链路状态（热连/待唤醒/离线）与进程"),
+    ("mode smart", "智能按需唤醒：热连秒发，冷启动/重启/闲置后自动挂一次"),
+    ("mode manual", "手动模式：仅输入 /mcp <指令> 时挂载芯片"),
+    ("mode always", "每轮对话都强制挂载 @Local Shell Mcp 芯片"),
     ("url", "复制 MCP Server 地址到剪贴板"),
     ("pin", "复制 OAuth Admin PIN（零明文回显）"),
     ("token", "复制当前会话 Bearer Token（零明文回显）"),

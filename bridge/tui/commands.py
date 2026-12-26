@@ -93,7 +93,7 @@ def is_instant_local_command(raw_text: str) -> bool:
     for prefix in ("/mcp ", "/lsm "):
         if low.startswith(prefix):
             sub = low[len(prefix):].strip().split(" ", 1)[0]
-            if sub in {"status", "url", "pin", "token"}:
+            if sub in {"status", "mode", "url", "pin", "token"}:
                 return True
     return False
 

@@ -13,9 +13,10 @@ from bridge.gemini_sse import build_gemini_chunk, estimate_tokens, extract_lates
 from .config_helpers import _extract_conv_id
 from .formatters import context_guard_footer
 from .handoff import _build_preview_from_messages, perform_handoff
+from .mcp_health import get_mcp_link_status, is_mcp_disconnect_reply, mark_mcp_disconnected, mark_mcp_warm
 from .slash_handlers import handle_handoff_config_subcmd, handle_prelock_slash
 from .stream_guarded import stream_guarded_turn
-from .turn_engine import _should_apply_prefix, apply_post_turn_lifecycle, execute_web_turn as _raw_exec_turn, schedule_post_turn_usage_sync
+from .turn_engine import _resolve_prefix_decision, _should_apply_prefix, apply_post_turn_lifecycle, execute_web_turn as _raw_exec_turn, schedule_post_turn_usage_sync
 from .ws_sync import wait_dom_sync_idle
 
 logger = logging.getLogger("gemini_bridge")
@@ -82,6 +83,7 @@ async def stream_turn_chunks(
         ephemeral_started_fresh = False
         pre_turn_conv_id = _extract_conv_id(ext.url)
         pinned_tab_id: Optional[int] = None
+        auto_wake_reason = ""
 
         if directive.command == "new":
             try:
@@ -141,7 +143,8 @@ async def stream_turn_chunks(
             elif directive.command == "mcp":
                 prompt_to_send, apply_prefix = directive.arg, True
             else:
-                prompt_to_send, apply_prefix = parsed.text, _should_apply_prefix(state, None)
+                prompt_to_send = parsed.text
+                apply_prefix, auto_wake_reason = _resolve_prefix_decision(state, None)
 
             if ephemeral_req:
                 try:
@@ -192,48 +195,74 @@ async def stream_turn_chunks(
                 prompt_to_send = f"[Session Handoff Brief]\n{brief}\n\n[User Request]\n{prompt_to_send}"
 
         await wait_dom_sync_idle(state, timeout_s=3.5)
+        if auto_wake_reason:
+            yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auto_wake", "detail": auto_wake_reason}}
         usage_meta = {"promptTokenCount": estimate_tokens(prompt_to_send), "candidatesTokenCount": 0, "totalTokenCount": estimate_tokens(prompt_to_send)}
-        async for ev in exec_turn(
-            ext, prompt_to_send, parsed.images, apply_prefix=apply_prefix, new_chat=False,
-            model_alias=model_alias, target_tab_id=pinned_tab_id, strict_target_tab=bool(ephemeral_req and pinned_tab_id),
-        ):
-            if ev["kind"] in {"tool_event", "bridge_notice"}:
-                yield {"bridgeEvent": ev["event"]}
-            elif ev["kind"] == "thought":
-                yield build_gemini_chunk(ev["text"], thought=True, model_version=model_alias)
-            elif ev["kind"] == "delta":
-                yield build_gemini_chunk(ev["text"], model_version=model_alias)
-            elif ev["kind"] == "error":
-                code = ev.get("code", "error")
-                hint = "\n\n> Your last prompt was cached. Run `/handoff` or `/new` to open a fresh chat." if code == "context_limit" else ""
-                err_chunk = build_gemini_chunk(f"\n\n**Gemini Web Error (`{code}`):** {ev.get('error')}{hint}", finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)
-                err_chunk["bridgeError"] = {"code": str(code), "error": str(ev.get("error") or "")}
-                yield err_chunk
-                return
-            elif ev["kind"] == "done":
-                in_t, out_t = int(ev.get("in_tokens") or 0), int(ev.get("out_tokens") or 0)
-                usage_meta = {"promptTokenCount": in_t, "candidatesTokenCount": out_t, "totalTokenCount": in_t + out_t}
-                await apply_post_turn_lifecycle(
-                    state, ext, lifecycle_options=lifecycle_options, ephemeral_started_fresh=ephemeral_started_fresh,
-                    pre_turn_conv_id=pre_turn_conv_id, post_conv_url=str(ev.get("turn_done_url") or ""),
-                    target_tab_id=pinned_tab_id, turn_done_tab_id=ev.get("turn_done_tab_id"),
-                )
-                if not ephemeral_req:
-                    pid_now = ext.profile_id or state.active_profile_id()
-                    conv_url_now = str(ev.get("conversation_url") or ext.url or "")
-                    prev_entry = state.get_last_session(pid_now) or {}
-                    prev_list = list(prev_entry.get("preview") or []) if prev_entry.get("conv_id") == _extract_conv_id(conv_url_now) else []
-                    u_snip = _build_preview_from_messages([{"role": "user", "text": parsed.text}], limit=1)
-                    a_snip = _build_preview_from_messages([{"role": "assistant", "text": str(ev.get("final_text") or "")}], limit=1)
-                    cg_now = state.config.get("context_guard") or {}
-                    t_card_now = int(cg_now.get("est_tokens_per_tool_card") or 2000)
-                    hard_tok_now = max(1, int(cg_now.get("hard_warn_tokens") or 250000))
-                    pct_now = min(100, int(round(state.session.total_est_tokens(t_card_now) / hard_tok_now * 100)))
-                    state.record_last_session(
-                        pid_now, conv_url_now, turns=state.session.turn_count,
-                        ctx_pct=1 if (state.session.turn_count > 0 and pct_now == 0) else pct_now,
-                        preview=(prev_list + u_snip + a_snip)[-4:],
+        allow_auto_retry = (
+            not apply_prefix
+            and directive.command not in {"raw", "web"}
+            and str((state.config or {}).get("permission_mode") or "ask").lower() != "readonly"
+            and bool((state.resolve_prefix_settings() or {}).get("auto_retry_on_disconnect", True))
+        )
+        cur_apply_prefix = apply_prefix
+        for attempt in range(2):
+            retrying = False
+            async for ev in exec_turn(
+                ext, prompt_to_send, parsed.images, apply_prefix=cur_apply_prefix, new_chat=False,
+                model_alias=model_alias, target_tab_id=pinned_tab_id, strict_target_tab=bool(ephemeral_req and pinned_tab_id),
+            ):
+                if ev["kind"] in {"tool_event", "bridge_notice"}:
+                    yield {"bridgeEvent": ev["event"]}
+                elif ev["kind"] == "thought":
+                    yield build_gemini_chunk(ev["text"], thought=True, model_version=model_alias)
+                elif ev["kind"] == "delta":
+                    yield build_gemini_chunk(ev["text"], model_version=model_alias)
+                elif ev["kind"] == "error":
+                    code = ev.get("code", "error")
+                    hint = "\n\n> Your last prompt was cached. Run `/handoff` or `/new` to open a fresh chat." if code == "context_limit" else ""
+                    err_chunk = build_gemini_chunk(f"\n\n**Gemini Web Error (`{code}`):** {ev.get('error')}{hint}", finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)
+                    err_chunk["bridgeError"] = {"code": str(code), "error": str(ev.get("error") or "")}
+                    yield err_chunk
+                    return
+                elif ev["kind"] == "done":
+                    final_txt = str(ev.get("final_text") or "")
+                    tool_cards = int(ev.get("tool_cards") or 0)
+                    disconnected = is_mcp_disconnect_reply(final_txt, tool_cards)
+                    if disconnected:
+                        mark_mcp_disconnected(state, reason="reply_disconnected")
+                        if attempt == 0 and allow_auto_retry and get_mcp_link_status(state, probe_http=True).get("state") != "offline":
+                            yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auto_retry", "detail": "reply_disconnected"}}
+                            cur_apply_prefix = True
+                            retrying = True
+                            break
+                    elif tool_cards > 0 or cur_apply_prefix:
+                        mark_mcp_warm(state)
+
+                    in_t, out_t = int(ev.get("in_tokens") or 0), int(ev.get("out_tokens") or 0)
+                    usage_meta = {"promptTokenCount": in_t, "candidatesTokenCount": out_t, "totalTokenCount": in_t + out_t}
+                    await apply_post_turn_lifecycle(
+                        state, ext, lifecycle_options=lifecycle_options, ephemeral_started_fresh=ephemeral_started_fresh,
+                        pre_turn_conv_id=pre_turn_conv_id, post_conv_url=str(ev.get("turn_done_url") or ""),
+                        target_tab_id=pinned_tab_id, turn_done_tab_id=ev.get("turn_done_tab_id"),
                     )
-                    schedule_post_turn_usage_sync(state, ext)
-                yield build_gemini_chunk(context_guard_footer(state), finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)
+                    if not ephemeral_req:
+                        pid_now = ext.profile_id or state.active_profile_id()
+                        conv_url_now = str(ev.get("conversation_url") or ext.url or "")
+                        prev_entry = state.get_last_session(pid_now) or {}
+                        prev_list = list(prev_entry.get("preview") or []) if prev_entry.get("conv_id") == _extract_conv_id(conv_url_now) else []
+                        u_snip = _build_preview_from_messages([{"role": "user", "text": parsed.text}], limit=1)
+                        a_snip = _build_preview_from_messages([{"role": "assistant", "text": final_txt}], limit=1)
+                        cg_now = state.config.get("context_guard") or {}
+                        t_card_now = int(cg_now.get("est_tokens_per_tool_card") or 2000)
+                        hard_tok_now = max(1, int(cg_now.get("hard_warn_tokens") or 250000))
+                        pct_now = min(100, int(round(state.session.total_est_tokens(t_card_now) / hard_tok_now * 100)))
+                        state.record_last_session(
+                            pid_now, conv_url_now, turns=state.session.turn_count,
+                            ctx_pct=1 if (state.session.turn_count > 0 and pct_now == 0) else pct_now,
+                            preview=(prev_list + u_snip + a_snip)[-4:],
+                        )
+                        schedule_post_turn_usage_sync(state, ext)
+                    yield build_gemini_chunk(context_guard_footer(state), finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)
+                    return
+            if not retrying:
                 return
