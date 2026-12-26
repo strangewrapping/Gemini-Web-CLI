@@ -1,0 +1,272 @@
+"""Standalone Local Shell MCP (/mcp, /lsm) and workspace (/cd, /pwd) handlers."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from os.path import expanduser
+from pathlib import Path
+from typing import Any, List
+
+from rich.console import Console
+from rich.panel import Panel
+
+from .context_inject import _run_git
+
+_SENSITIVE_LINE_RE = re.compile(r"(?:token|secret|pin|bearer|authorization|password)", re.IGNORECASE)
+
+
+def copy_to_clipboard(text: str) -> bool:
+    try:
+        if os.name == "nt":
+            proc = subprocess.run(
+                ["clip.exe"],
+                input=text.encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return proc.returncode == 0
+    except Exception:
+        pass
+    return False
+
+
+def print_workspace(cwd: Path, console: Console) -> None:
+    rc, branch = _run_git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])
+    git_suffix = f"  [#c084fc](git: {branch})[/]" if rc == 0 and branch else ""
+    console.print(f"[bold #60a5fa]Workspace:[/] [#e2e8f0]{cwd}[/]{git_suffix}")
+
+
+def _run_ps1_quiet(args: List[str], timeout_s: int = 60) -> subprocess.CompletedProcess[str]:
+    """Run a PowerShell helper with captured stdio so it never corrupts the full-screen TUI."""
+    kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "stdin": subprocess.DEVNULL,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout_s,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(args, **kwargs)
+
+
+def _safe_error_tail(proc: subprocess.CompletedProcess[str], max_lines: int = 4) -> str:
+    raw = ((proc.stderr or "") + "\n" + (proc.stdout or "")).splitlines()
+    safe = [ln.strip() for ln in raw if ln.strip() and not _SENSITIVE_LINE_RE.search(ln)]
+    return "\n".join(safe[-max_lines:])
+
+
+def handle_lsm_command(cwd: Path, arg: str, console: Console) -> None:
+    lsm_base = Path(os.environ.get("LSM_STANDALONE_ROOT", r"D:\LSM-Standalone"))
+    sess_path = lsm_base / "runtime" / "session.json"
+    tok_path = lsm_base / "runtime" / "current-bearer.token"
+    sec_path = lsm_base / "secrets.json"
+    start_ps1 = lsm_base / "Start-Solo-MCP.ps1"
+    stop_ps1 = lsm_base / "Stop-Solo-MCP.ps1"
+
+    sub = (arg or "status").strip().lower()
+    if sub in {"restart", "start"}:
+        if not start_ps1.exists():
+            console.print(f"[#ef4444]未找到 {start_ps1}[/]")
+            return
+        console.print(f"[#60a5fa]正在后台重启单机 LSM + 隧道（工作区: {cwd}）...[/]")
+        try:
+            proc = _run_ps1_quiet(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(start_ps1),
+                    "-Root",
+                    str(cwd),
+                ],
+                timeout_s=60,
+            )
+        except Exception as exc:
+            console.print(f"[#ef4444]LSM/隧道启动异常: {exc}[/]")
+            return
+        if proc.returncode != 0:
+            tail = _safe_error_tail(proc)
+            console.print("[#ef4444]LSM/隧道启动失败，请查看 D:\\LSM-Standalone\\logs\\cloudflared.err.log[/]")
+            if tail:
+                console.print(f"[#94a3b8]{tail}[/]")
+            return
+        console.print("[#22c55e]✓ 单机 LSM + 隧道已完成重启。[/]")
+        sub = "status"
+
+    if sub == "stop":
+        if stop_ps1.exists():
+            try:
+                _run_ps1_quiet(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(stop_ps1)],
+                    timeout_s=30,
+                )
+            except Exception as exc:
+                console.print(f"[#eab308]停止单机 LSM 时出现异常: {exc}[/]")
+                return
+        console.print("[#22c55e]已停止单机 LSM 与隧道。[/]")
+        return
+
+    sess = None
+    if sess_path.exists():
+        try:
+            sess = json.loads(sess_path.read_text(encoding="utf-8"))
+        except Exception:
+            sess = None
+
+    if sub == "url":
+        url = str((sess or {}).get("mcp_url") or "")
+        if not url:
+            console.print("[#eab308]当前未检测到运行中的 LSM 会话，可输入 /lsm start 启动。[/]")
+            return
+        ok = copy_to_clipboard(url)
+        console.print(f"[#22c55e]{'已复制到剪贴板' if ok else 'MCP URL'}:[/] [bold #7dd3fc]{url}[/]")
+        return
+
+    if sub == "token":
+        if not tok_path.exists():
+            console.print("[#eab308]未找到当前会话 Bearer Token 文件，可先输入 /lsm start 启动。[/]")
+            return
+        tok = tok_path.read_text(encoding="utf-8").strip()
+        if tok and copy_to_clipboard(tok):
+            console.print("[#22c55e]已将当前会话 Bearer Token 复制到剪贴板（零明文回显）。[/]")
+        else:
+            console.print("[#ef4444]复制 Bearer Token 失败。[/]")
+        return
+
+    if sub == "pin":
+        if not sec_path.exists():
+            console.print("[#eab308]未找到 D:\\LSM-Standalone\\secrets.json。[/]")
+            return
+        try:
+            pin = str(json.loads(sec_path.read_text(encoding="utf-8")).get("oauth_admin_pin") or "").strip()
+        except Exception:
+            pin = ""
+        if pin and copy_to_clipboard(pin):
+            console.print("[#22c55e]已将 OAuth Admin PIN 复制到剪贴板（零明文回显）。[/]")
+        else:
+            console.print("[#ef4444]复制 OAuth Admin PIN 失败。[/]")
+        return
+
+    if not sess:
+        console.print("[#eab308]当前未运行单机 LSM。[/] [#94a3b8]输入 /lsm start 可在当前工作区启动 LSM + 隧道。[/]")
+        return
+    provider = str(sess.get("tunnel_provider") or ("cloudflare" if sess.get("cloudflared_pid") else "local"))
+    provider_label = (
+        "Tailscale Funnel (永久固定域名)"
+        if provider == "tailscale"
+        else ("Cloudflare Quick Tunnel (临时域名)" if provider == "cloudflare" else provider)
+    )
+    tunnel_pid_str = f", Tunnel PID {sess.get('cloudflared_pid')}" if sess.get("cloudflared_pid") else ""
+    console.print(
+        Panel(
+            f"[bold #60a5fa]Workspace:[/] {sess.get('workspace_root')}\n"
+            f"[bold #60a5fa]Tunnel   :[/] {provider_label}\n"
+            f"[bold #60a5fa]MCP URL  :[/] [bold #7dd3fc]{sess.get('mcp_url')}[/]\n"
+            f"[bold #60a5fa]Local    :[/] {sess.get('local_url')} (PID {sess.get('lsm_pid')}{tunnel_pid_str})\n"
+            f"[#94a3b8]快捷命令: /lsm url (复制地址) · /lsm token (复制Token) · /lsm pin (复制PIN) · /lsm restart · /lsm stop[/]",
+            title="[bold #22c55e]Solo local-shell-mcp 状态[/]",
+            border_style="#334155",
+        )
+    )
+
+
+def is_safe_lsm_workspace(target: Path) -> bool:
+    """Mirror Start-Solo-MCP.ps1 guardrails before persisting to D:\\LSM-Standalone\\last-workspace.json."""
+    norm = str(target.resolve()).rstrip("\\/").lower()
+    if len(norm) <= 2 or (len(norm) == 3 and norm.endswith(":\\")):
+        return False
+    allowed_static = r"d:\documents\gemini-web-bridge-cli\bridge\static"
+    if norm == allowed_static or norm.startswith(allowed_static + "\\"):
+        return True
+    blocked_exact_or_parent = [
+        r"c:\windows",
+        r"c:\program files",
+        r"c:\program files (x86)",
+        r"c:\programdata",
+        r"c:\users",
+        os.environ.get("USERPROFILE", "").rstrip("\\/").lower(),
+        os.environ.get("APPDATA", "").rstrip("\\/").lower(),
+        os.environ.get("LOCALAPPDATA", "").rstrip("\\/").lower(),
+        r"d:\documents",
+        r"d:\documents\agent-console",
+        r"d:\documents\deepseek-harness\default-workspace\claude-mesh",
+        r"d:\documents\gemini-web-bridge-cli",
+        r"d:\lsm-standalone",
+    ]
+    for b in blocked_exact_or_parent:
+        if not b:
+            continue
+        if norm == b or norm.startswith(b + "\\") or b.startswith(norm + "\\"):
+            if b in {r"d:\documents", os.environ.get("USERPROFILE", "").rstrip("\\/").lower()} and norm != b and norm.startswith(b + "\\"):
+                continue
+            return False
+    blocked_segs = {"claude-mesh", "codex-home", "agentteams-lab", "agent-console", ".ssh", ".gnupg", ".aws", ".gemini"}
+    for seg in norm.split("\\"):
+        if seg in blocked_segs:
+            return False
+    return True
+
+
+def handle_cd_command(router: Any, arg: str, console: Console) -> None:
+    if not arg:
+        print_workspace(router.cwd, console)
+        console.print("[#94a3b8]用法 / Usage: /cd <目录路径>（支持拖入文件夹，切换后可用 @repo / @dir:<子目录> / @file:<相对路径> / @git / /review）[/]")
+        return
+    cleaned = arg.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {"'", '"'}:
+        cleaned = cleaned[1:-1].strip()
+    expanded = expanduser(cleaned)
+    cand = Path(expanded)
+    target = cand if cand.is_absolute() else (router.cwd / cand)
+    try:
+        target = target.resolve()
+    except Exception as exc:
+        console.print(f"[#ef4444]Invalid path: {exc}[/]")
+        return
+    if not target.exists() or not target.is_dir():
+        console.print(f"[#eab308]Directory not found: {target}[/]")
+        return
+    router.cwd = target
+    try:
+        os.chdir(str(router.cwd))
+    except OSError:
+        pass
+    router.reset_session_memory_flag()
+    router.reload_custom_commands()
+    print_workspace(router.cwd, console)
+
+    last_ws_file = Path(r"D:\LSM-Standalone\last-workspace.json")
+    if last_ws_file.parent.exists():
+        if is_safe_lsm_workspace(target):
+            try:
+                last_ws_file.write_text(
+                    json.dumps(
+                        {
+                            "workspace_root": str(target),
+                            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                console.print("[#22c55e]已切换工作区并记住为下次默认目录。[/] [#94a3b8]（如需立刻把 Local Shell Mcp 权限根也切到该目录，输入 /mcp restart 即可，固定域名不变）[/]")
+            except Exception as exc:
+                console.print(f"[#22c55e]已切换工作区。[/] [#eab308]（写入默认目录失败: {exc}）[/]")
+        else:
+            console.print(
+                "[#22c55e]已切换只读分析工作区[/] [#94a3b8]（可用 @repo / @dir: / @file: / @git / /review；该目录含受保护凭据/配置，未写入 LSM 默认可写工作区，以防下次启动触发安全护栏）[/]"
+            )
+    else:
+        console.print("[#22c55e]已切换工作区。现在可直接用 @repo / @dir:<子目录> / @file:<相对路径> / @git / /review 对该项目做只读长上下文分析。[/]")

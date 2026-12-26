@@ -348,3 +348,31 @@ def test_wait_dom_sync_idle_waits_for_inflight_startup_sync():
 
     asyncio.run(_run())
     assert order == ["sync_done", "turn_start"]
+
+
+def test_lsm_restart_and_stop_capture_subprocess_stdio(tmp_path, monkeypatch):
+    """Regression test: /mcp restart and /mcp stop must capture stdio so PowerShell output never corrupts full-screen TUI."""
+    from rich.console import Console
+    from bridge.features import lsm_workspace
+
+    lsm_root = tmp_path / "lsm"
+    lsm_root.mkdir()
+    (lsm_root / "Start-Solo-MCP.ps1").write_text("Write-Output 'ok'\n", encoding="utf-8")
+    (lsm_root / "Stop-Solo-MCP.ps1").write_text("Write-Output 'stopped'\n", encoding="utf-8")
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(lsm_root))
+
+    calls: list[dict] = []
+
+    def fake_run(args, **kwargs):
+        calls.append({"args": args, "kwargs": kwargs})
+        return subprocess.CompletedProcess(args=args, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(lsm_workspace.subprocess, "run", fake_run)
+    console = Console(record=True)
+    lsm_workspace.handle_lsm_command(tmp_path, "restart", console)
+    lsm_workspace.handle_lsm_command(tmp_path, "stop", console)
+
+    assert len(calls) == 2
+    for c in calls:
+        assert c["kwargs"].get("capture_output") is True
+        assert c["kwargs"].get("stdin") is subprocess.DEVNULL

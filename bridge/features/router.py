@@ -7,16 +7,12 @@ and custom commands (.gemini-bridge/commands/*.md) to FeatureRouter.
 
 from __future__ import annotations
 
-import json
-import os
 import time
-from os.path import expanduser
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 from rich.console import Console
-from rich.panel import Panel
 from rich.table import Table
 
 from bridge.i18n import get_language, t
@@ -27,15 +23,14 @@ from .checkpoint import (
     list_checkpoints,
     restore_checkpoint,
 )
-from .context_inject import _run_git, expand_prompt_mentions
+from .context_inject import expand_prompt_mentions
 from .custom_commands import CustomCommand, discover_custom_commands
-from .goal_runner import (
-    GoalState,
-    latest_resumable_goal,
-    list_goals,
-    load_goal,
-    parse_goal_args,
-    run_goal_loop,
+from .lsm_workspace import (
+    copy_to_clipboard,
+    handle_cd_command,
+    handle_lsm_command,
+    is_safe_lsm_workspace,
+    print_workspace,
 )
 from .memory import (
     find_project_memory,
@@ -43,7 +38,8 @@ from .memory import (
     load_project_memory,
     wrap_prompt_with_memory,
 )
-from .plan_mode import PlanState, build_plan_execution_prompt, build_plan_prompt
+from .plan_mode import PlanState
+from .router_workflows import handle_goal_command, handle_plan_command
 from .updater import APP_VERSION, check_for_updates, run_safe_update
 
 SendTurnCallback = Callable[[str], Tuple[int, str]]
@@ -254,231 +250,20 @@ class FeatureRouter:
         return False, None
 
     def _print_workspace(self, console: Console) -> None:
-        rc, branch = _run_git(self.cwd, ["rev-parse", "--abbrev-ref", "HEAD"])
-        git_suffix = f"  [#c084fc](git: {branch})[/]" if rc == 0 and branch else ""
-        console.print(f"[bold #60a5fa]Workspace:[/] [#e2e8f0]{self.cwd}[/]{git_suffix}")
+        print_workspace(self.cwd, console)
 
     def _copy_to_clipboard(self, text: str) -> bool:
-        import subprocess as _sp
-
-        try:
-            if os.name == "nt":
-                proc = _sp.run(
-                    ["clip.exe"],
-                    input=text.encode("utf-8"),
-                    stdout=_sp.DEVNULL,
-                    stderr=_sp.DEVNULL,
-                    timeout=5,
-                )
-                return proc.returncode == 0
-        except Exception:
-            pass
-        return False
+        return copy_to_clipboard(text)
 
     def _handle_lsm(self, arg: str, console: Console) -> None:
-        import json as _json
-        import subprocess as _sp
-
-        lsm_base = Path(os.environ.get("LSM_STANDALONE_ROOT", r"D:\LSM-Standalone"))
-        sess_path = lsm_base / "runtime" / "session.json"
-        tok_path = lsm_base / "runtime" / "current-bearer.token"
-        sec_path = lsm_base / "secrets.json"
-        start_ps1 = lsm_base / "Start-Solo-MCP.ps1"
-        stop_ps1 = lsm_base / "Stop-Solo-MCP.ps1"
-
-        sub = (arg or "status").strip().lower()
-        if sub in {"restart", "start"}:
-            if not start_ps1.exists():
-                console.print(f"[#ef4444]未找到 {start_ps1}[/]")
-                return
-            console.print(f"[#60a5fa]正在重启单机 LSM + 隧道（工作区: {self.cwd}）...[/]")
-            proc = _sp.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(start_ps1),
-                    "-Root",
-                    str(self.cwd),
-                ],
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-            if proc.returncode != 0:
-                console.print("[#ef4444]LSM/隧道启动失败，请查看上方输出或 D:\\LSM-Standalone\\logs\\cloudflared.err.log[/]")
-                return
-            sub = "url"
-
-        if sub == "stop":
-            if stop_ps1.exists():
-                _sp.run(
-                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(stop_ps1)],
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                )
-            console.print("[#22c55e]已停止单机 LSM 与隧道。[/]")
-            return
-
-        sess = None
-        if sess_path.exists():
-            try:
-                sess = _json.loads(sess_path.read_text(encoding="utf-8"))
-            except Exception:
-                sess = None
-
-        if sub == "url":
-            url = str((sess or {}).get("mcp_url") or "")
-            if not url:
-                console.print("[#eab308]当前未检测到运行中的 LSM 会话，可输入 /lsm start 启动。[/]")
-                return
-            ok = self._copy_to_clipboard(url)
-            console.print(f"[#22c55e]{'已复制到剪贴板' if ok else 'MCP URL'}:[/] [bold #7dd3fc]{url}[/]")
-            return
-
-        if sub == "token":
-            if not tok_path.exists():
-                console.print("[#eab308]未找到当前会话 Bearer Token 文件，可先输入 /lsm start 启动。[/]")
-                return
-            tok = tok_path.read_text(encoding="utf-8").strip()
-            if tok and self._copy_to_clipboard(tok):
-                console.print("[#22c55e]已将当前会话 Bearer Token 复制到剪贴板（零明文回显）。[/]")
-            else:
-                console.print("[#ef4444]复制 Bearer Token 失败。[/]")
-            return
-
-        if sub == "pin":
-            if not sec_path.exists():
-                console.print("[#eab308]未找到 D:\\LSM-Standalone\\secrets.json。[/]")
-                return
-            try:
-                pin = str(_json.loads(sec_path.read_text(encoding="utf-8")).get("oauth_admin_pin") or "").strip()
-            except Exception:
-                pin = ""
-            if pin and self._copy_to_clipboard(pin):
-                console.print("[#22c55e]已将 OAuth Admin PIN 复制到剪贴板（零明文回显）。[/]")
-            else:
-                console.print("[#ef4444]复制 OAuth Admin PIN 失败。[/]")
-            return
-
-        # Default: status
-        if not sess:
-            console.print("[#eab308]当前未运行单机 LSM。[/] [#94a3b8]输入 /lsm start 可在当前工作区启动 LSM + 隧道。[/]")
-            return
-        provider = str(sess.get("tunnel_provider") or ("cloudflare" if sess.get("cloudflared_pid") else "local"))
-        provider_label = (
-            "Tailscale Funnel (永久固定域名)"
-            if provider == "tailscale"
-            else ("Cloudflare Quick Tunnel (临时域名)" if provider == "cloudflare" else provider)
-        )
-        tunnel_pid_str = f", Tunnel PID {sess.get('cloudflared_pid')}" if sess.get("cloudflared_pid") else ""
-        console.print(
-            Panel(
-                f"[bold #60a5fa]Workspace:[/] {sess.get('workspace_root')}\n"
-                f"[bold #60a5fa]Tunnel   :[/] {provider_label}\n"
-                f"[bold #60a5fa]MCP URL  :[/] [bold #7dd3fc]{sess.get('mcp_url')}[/]\n"
-                f"[bold #60a5fa]Local    :[/] {sess.get('local_url')} (PID {sess.get('lsm_pid')}{tunnel_pid_str})\n"
-                f"[#94a3b8]快捷命令: /lsm url (复制地址) · /lsm token (复制Token) · /lsm pin (复制PIN) · /lsm restart · /lsm stop[/]",
-                title="[bold #22c55e]Solo local-shell-mcp 状态[/]",
-                border_style="#334155",
-            )
-        )
+        handle_lsm_command(self.cwd, arg, console)
 
     @staticmethod
     def _is_safe_lsm_workspace(target: Path) -> bool:
-        """Mirror Start-Solo-MCP.ps1 guardrails before persisting to D:\\LSM-Standalone\\last-workspace.json."""
-        norm = str(target.resolve()).rstrip("\\/").lower()
-        if len(norm) <= 2 or (len(norm) == 3 and norm.endswith(":\\")):
-            return False
-        # Explicitly allow pure frontend Companion UI folder
-        allowed_static = r"d:\documents\gemini-web-bridge-cli\bridge\static"
-        if norm == allowed_static or norm.startswith(allowed_static + "\\"):
-            return True
-        blocked_exact_or_parent = [
-            r"c:\windows",
-            r"c:\program files",
-            r"c:\program files (x86)",
-            r"c:\programdata",
-            r"c:\users",
-            os.environ.get("USERPROFILE", "").rstrip("\\/").lower(),
-            os.environ.get("APPDATA", "").rstrip("\\/").lower(),
-            os.environ.get("LOCALAPPDATA", "").rstrip("\\/").lower(),
-            r"d:\documents",
-            r"d:\documents\agent-console",
-            r"d:\documents\deepseek-harness\default-workspace\claude-mesh",
-            r"d:\documents\gemini-web-bridge-cli",
-            r"d:\lsm-standalone",
-        ]
-        for b in blocked_exact_or_parent:
-            if not b:
-                continue
-            if norm == b or norm.startswith(b + "\\") or b.startswith(norm + "\\"):
-                # Allow specific business projects inside D:\Documents or USERPROFILE (outside AppData)
-                if b in {r"d:\documents", os.environ.get("USERPROFILE", "").rstrip("\\/").lower()} and norm != b and norm.startswith(b + "\\"):
-                    continue
-                return False
-        blocked_segs = {"claude-mesh", "codex-home", "agentteams-lab", "agent-console", ".ssh", ".gnupg", ".aws", ".gemini"}
-        for seg in norm.split("\\"):
-            if seg in blocked_segs:
-                return False
-        return True
+        return is_safe_lsm_workspace(target)
 
     def _handle_cd(self, arg: str, console: Console) -> None:
-        if not arg:
-            self._print_workspace(console)
-            console.print("[#94a3b8]用法 / Usage: /cd <目录路径>（支持拖入文件夹，切换后可用 @repo / @dir:<子目录> / @file:<相对路径> / @git / /review）[/]")
-            return
-        cleaned = arg.strip()
-        if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {"'", '"'}:
-            cleaned = cleaned[1:-1].strip()
-        expanded = expanduser(cleaned)
-        cand = Path(expanded)
-        target = cand if cand.is_absolute() else (self.cwd / cand)
-        try:
-            target = target.resolve()
-        except Exception as exc:
-            console.print(f"[#ef4444]Invalid path: {exc}[/]")
-            return
-        if not target.exists() or not target.is_dir():
-            console.print(f"[#eab308]Directory not found: {target}[/]")
-            return
-        self.cwd = target
-        try:
-            os.chdir(str(self.cwd))
-        except OSError:
-            pass
-        self.reset_session_memory_flag()
-        self.reload_custom_commands()
-        self._print_workspace(console)
-
-        last_ws_file = Path(r"D:\LSM-Standalone\last-workspace.json")
-        if last_ws_file.parent.exists():
-            if self._is_safe_lsm_workspace(target):
-                try:
-                    last_ws_file.write_text(
-                        json.dumps(
-                            {
-                                "workspace_root": str(target),
-                                "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                            },
-                            ensure_ascii=False,
-                            indent=2,
-                        )
-                        + "\n",
-                        encoding="utf-8",
-                    )
-                    console.print("[#22c55e]已切换工作区并记住为下次默认目录。[/] [#94a3b8]（如需立刻把 Local Shell Mcp 权限根也切到该目录，输入 /mcp restart 即可，固定域名不变）[/]")
-                except Exception as exc:
-                    console.print(f"[#22c55e]已切换工作区。[/] [#eab308]（写入默认目录失败: {exc}）[/]")
-            else:
-                console.print(
-                    "[#22c55e]已切换只读分析工作区[/] [#94a3b8]（可用 @repo / @dir: / @file: / @git / /review；该目录含受保护凭据/配置，未写入 LSM 默认可写工作区，以防下次启动触发安全护栏）[/]"
-                )
-        else:
-            console.print("[#22c55e]已切换工作区。现在可直接用 @repo / @dir:<子目录> / @file:<相对路径> / @git / /review 对该项目做只读长上下文分析。[/]")
+        handle_cd_command(self, arg, console)
 
     def _handle_checkpoint(self, arg: str, console: Console) -> None:
         sub_parts = arg.split(" ", 1) if arg else ["list"]
@@ -599,68 +384,7 @@ class FeatureRouter:
         send_turn: SendTurnCallback,
         fetch_state: FetchStateCallback,
     ) -> Tuple[bool, Optional[str]]:
-        low = arg.lower()
-        if not arg or low == "status":
-            if not self.plan_state.active:
-                console.print(t("feat.router.plan_inactive"))
-            else:
-                gen = t("feat.router.plan_yes") if self.plan_state.last_plan else t("feat.router.plan_no")
-                console.print(
-                    Panel(
-                        t("feat.router.plan_status_body", objective=self.plan_state.objective, generated=gen),
-                        title=t("feat.router.plan_title"),
-                        border_style="#334155",
-                    )
-                )
-            return True, None
-
-        if low == "off":
-            self.plan_state.clear()
-            console.print(t("feat.router.plan_off"))
-            return True, None
-
-        if low == "run":
-            if not self.plan_state.last_plan:
-                console.print(t("feat.router.plan_no_plan"))
-                return True, None
-            exec_prompt = build_plan_execution_prompt(self.plan_state)
-            self.plan_state.clear()
-            console.print(t("feat.router.plan_exec"))
-            return True, exec_prompt
-
-        if low == "goal" or low.startswith("goal "):
-            if not self.plan_state.last_plan:
-                console.print(t("feat.router.plan_no_plan"))
-                return True, None
-            extra_flags = arg[4:].strip()
-            combined_obj = f"{self.plan_state.objective}\n\nApproved Plan:\n{self.plan_state.last_plan}"
-            _, cfg = parse_goal_args(extra_flags)
-            self.plan_state.clear()
-            state = GoalState(
-                goal_id=f"goal_{time.strftime('%Y%m%d_%H%M%S')}",
-                objective=combined_obj,
-                cwd=str(self.cwd),
-                config=cfg,
-            )
-            run_goal_loop(
-                state=state,
-                goals_dir=self.goals_dir,
-                send_turn=send_turn,
-                fetch_state=fetch_state,
-                trigger_handoff=lambda: self._trigger_handoff(client, base_url),
-                log=lambda m: console.print(m),
-            )
-            return True, None
-
-        # Start new read-only planning turn
-        self.plan_state.start(arg)
-        plan_prompt = build_plan_prompt(arg)
-        console.print(t("feat.router.plan_start"))
-        rc, answer = send_turn(plan_prompt)
-        if rc == 0 and answer.strip():
-            self.plan_state.record_plan(answer)
-            console.print(t("feat.router.plan_recorded"))
-        return True, None
+        return handle_plan_command(self, arg, console, client, base_url, send_turn, fetch_state)
 
     def _handle_goal(
         self,
@@ -671,97 +395,4 @@ class FeatureRouter:
         send_turn: SendTurnCallback,
         fetch_state: FetchStateCallback,
     ) -> None:
-        if not arg or arg.lower() == "help":
-            console.print(
-                Panel(
-                    t("feat.router.goal_help_body"),
-                    title=t("feat.router.goal_help_title"),
-                    border_style="#334155",
-                )
-            )
-            return
-
-        parts = arg.split(" ", 1)
-        sub = parts[0].lower()
-        rest = parts[1].strip() if len(parts) > 1 else ""
-
-        if sub == "list":
-            goals = list_goals(self.goals_dir)
-            if not goals:
-                console.print(t("feat.router.goal_list_empty"))
-                return
-            tbl = Table(title=t("feat.router.goal_list_title"), border_style="#334155", header_style="bold #93c5fd")
-            tbl.add_column("ID", style="bold #60a5fa", no_wrap=True)
-            tbl.add_column("Status", style="#c084fc", no_wrap=True)
-            tbl.add_column("Turns", style="#94a3b8", no_wrap=True)
-            tbl.add_column("Objective", style="#e2e8f0")
-            for g in goals[:15]:
-                obj_short = g.objective.splitlines()[0][:55]
-                tbl.add_row(g.goal_id, g.status, f"{g.current_turn}/{g.config.max_turns}", obj_short)
-            console.print(tbl)
-            return
-
-        if sub == "status":
-            g = load_goal(self.goals_dir, rest) if rest else (list_goals(self.goals_dir)[0] if list_goals(self.goals_dir) else None)
-            if g is None:
-                console.print(t("feat.router.goal_not_found"))
-                return
-            none_lbl = t("feat.router.goal_none")
-            console.print(
-                Panel(
-                    t(
-                        "feat.router.goal_status_body",
-                        goal_id=g.goal_id,
-                        status=g.status,
-                        turns=g.current_turn,
-                        max_turns=g.config.max_turns,
-                        handoffs=g.handoff_count,
-                        verify_cmd=g.config.verify_cmd or none_lbl,
-                        checkpoint_id=g.checkpoint_id or none_lbl,
-                        objective=g.objective[:200],
-                        stop_reason=g.stop_reason or none_lbl,
-                    ),
-                    title=t("feat.router.goal_status_title", goal_id=g.goal_id),
-                    border_style="#334155",
-                )
-            )
-            return
-
-        if sub == "resume":
-            g = load_goal(self.goals_dir, rest) if rest else latest_resumable_goal(self.goals_dir)
-            if g is None:
-                console.print(t("feat.router.goal_no_resumable"))
-                return
-            if g.current_turn >= g.config.max_turns:
-                g.config.max_turns += 6
-                console.print(t("feat.router.goal_extended_turns", max_turns=g.config.max_turns))
-            console.print(t("feat.router.goal_resuming", goal_id=g.goal_id, turn=g.current_turn))
-            run_goal_loop(
-                state=g,
-                goals_dir=self.goals_dir,
-                send_turn=send_turn,
-                fetch_state=fetch_state,
-                trigger_handoff=lambda: self._trigger_handoff(client, base_url),
-                log=lambda m: console.print(m),
-            )
-            return
-
-        # Launch a brand-new goal
-        objective, cfg = parse_goal_args(arg)
-        if not objective:
-            console.print(t("feat.router.goal_need_objective"))
-            return
-        state = GoalState(
-            goal_id=f"goal_{time.strftime('%Y%m%d_%H%M%S')}",
-            objective=objective,
-            cwd=str(self.cwd),
-            config=cfg,
-        )
-        run_goal_loop(
-            state=state,
-            goals_dir=self.goals_dir,
-            send_turn=send_turn,
-            fetch_state=fetch_state,
-            trigger_handoff=lambda: self._trigger_handoff(client, base_url),
-            log=lambda m: console.print(m),
-        )
+        handle_goal_command(self, arg, console, client, base_url, send_turn, fetch_state)
