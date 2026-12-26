@@ -17,7 +17,7 @@ _HEALTH_CACHE_TTL_S = 4.0
 _DISCONNECT_REPLY_RE = re.compile(
     r"(?:local\s*shell\s*mcp|mcp\s*(?:会话|连接|服务|session))"
     r"[\s\S]{0,160}"
-    r"(?:断开|终止|401|unauthorized|未就绪|未连接|已失效|过期|不可用|disconnected|terminated|expired|session\s*(?:closed|not\s*found))",
+    r"(?:断开|断连|终止|401|unauthorized|未就绪|未连接|已失效|过期|不可用|disconnected|terminated|expired|session\s*(?:closed|not\s*found))",
     re.IGNORECASE,
 )
 

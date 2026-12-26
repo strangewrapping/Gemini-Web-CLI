@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import logging
 import sys
@@ -199,8 +200,7 @@ async def stream_turn_chunks(
             yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auto_wake", "detail": auto_wake_reason}}
         usage_meta = {"promptTokenCount": estimate_tokens(prompt_to_send), "candidatesTokenCount": 0, "totalTokenCount": estimate_tokens(prompt_to_send)}
         allow_auto_retry = (
-            not apply_prefix
-            and directive.command not in {"raw", "web"}
+            directive.command not in {"raw", "web"}
             and str((state.config or {}).get("permission_mode") or "ask").lower() != "readonly"
             and bool((state.resolve_prefix_settings() or {}).get("auto_retry_on_disconnect", True))
         )
@@ -232,6 +232,7 @@ async def stream_turn_chunks(
                         mark_mcp_disconnected(state, reason="reply_disconnected")
                         if attempt == 0 and allow_auto_retry and get_mcp_link_status(state, probe_http=True).get("state") != "offline":
                             yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auto_retry", "detail": "reply_disconnected"}}
+                            await asyncio.sleep(0.6)
                             cur_apply_prefix = True
                             retrying = True
                             break

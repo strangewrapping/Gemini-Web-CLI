@@ -86,6 +86,7 @@ def test_mcp_link_status_transitions_cold_warm_restarted_idle_and_offline(tmp_pa
 
 def test_mcp_disconnect_detection_and_auto_retry_once(tmp_path, monkeypatch):
     assert mcp_health.is_mcp_disconnect_reply("Local Shell Mcp 会话目前处于断开/终止状态，我这边无法直接调用。", 0) is True
+    assert mcp_health.is_mcp_disconnect_reply("这次 Local Shell Mcp 会话刚断连（MCP session with server terminated）", 0) is True
     assert mcp_health.is_mcp_disconnect_reply("Local Shell Mcp 当前返回 401 Unauthorized，鉴权状态未就绪。", 0) is True
     assert mcp_health.is_mcp_disconnect_reply("Local Shell Mcp 会话目前处于断开/终止状态", 1) is False
     assert mcp_health.is_mcp_disconnect_reply("已完成 Docker 部署配置并通过全部检查。", 0) is False
@@ -110,7 +111,7 @@ def test_mcp_disconnect_detection_and_auto_retry_once(tmp_path, monkeypatch):
         {
             "profiles": {"active": "default", "items": {"default": {}}},
             "permission_mode": "ask",
-            "mcp_prefix": {"mode": "manual", "auto_retry_on_disconnect": True},
+            "mcp_prefix": {"mode": "smart", "auto_retry_on_disconnect": True},
         },
     )
     monkeypatch.setattr(server.state, "turn_lock", asyncio.Lock())
@@ -122,7 +123,7 @@ def test_mcp_disconnect_detection_and_auto_retry_once(tmp_path, monkeypatch):
     async def fake_exec(_ext, _prompt, _imgs, **kw):
         calls.append(bool(kw.get("apply_prefix")))
         if len(calls) == 1:
-            txt = "Local Shell Mcp 会话目前处于断开/终止状态，无法读取文件。"
+            txt = "这次 Local Shell Mcp 会话刚断连（MCP session with server terminated），无法修改。"
             yield {"kind": "delta", "text": txt}
             yield {"kind": "done", "final_text": txt, "tool_cards": 0, "in_tokens": 5, "out_tokens": 10}
         else:
@@ -137,7 +138,7 @@ def test_mcp_disconnect_detection_and_auto_retry_once(tmp_path, monkeypatch):
         return [ch async for ch in server.stream_turn_chunks(body, "gemini-web")]
 
     chunks = asyncio.run(collect())
-    assert calls == [False, True], "must auto-retry exactly once with apply_prefix=True"
+    assert calls == [True, True], "smart auto-wake hitting stale session must still auto-retry once with apply_prefix=True"
     assert any(
         isinstance(c.get("bridgeEvent"), dict) and c["bridgeEvent"].get("stage") == "mcp_auto_retry"
         for c in chunks
