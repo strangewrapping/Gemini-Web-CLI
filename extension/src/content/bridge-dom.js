@@ -173,6 +173,7 @@
   });
 
   setTimeout(function () {
+    if (/#gwb_usage_monitor\b/i.test(String(location.href || '')) || root.__GWB_USAGE_MONITOR_TAB__) return;
     D.sendBridgeEvent({
       type: 'TAB_READY',
       url: location.href,

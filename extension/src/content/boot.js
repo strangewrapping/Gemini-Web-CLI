@@ -13,6 +13,7 @@
   const Engine = root.AAEngine;
 
   if (!Config || !Engine) return;
+  if (/#gwb_usage_monitor\b/i.test(String(location.href || ''))) return;
   if (root.__AA_BOOTED__) return;
   root.__AA_BOOTED__ = true;
 
