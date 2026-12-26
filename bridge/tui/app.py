@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 import threading
-from typing import Any, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 import httpx
 from prompt_toolkit.application import Application
@@ -13,6 +14,7 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.layout import ConditionalContainer, Dimension, Float, FloatContainer, HSplit, Layout, VSplit, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.menus import CompletionsMenu
+from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import DynamicStyle
 from prompt_toolkit.widgets import Frame
@@ -22,7 +24,22 @@ from .keybindings import build_keybindings
 from .poller import start_background_threads
 from .session import TuiSession
 
-__all__ = ["TuiSession", "run_fullscreen_tui"]
+__all__ = ["TuiSession", "run_fullscreen_tui", "_ComposerBufferControl"]
+
+
+class _ComposerBufferControl(BufferControl):
+    """BufferControl that also pastes screenshots/files/text on right-click inside the input box."""
+
+    def __init__(self, *args: Any, on_right_click: Optional[Callable[[], None]] = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_right_click = on_right_click
+
+    def mouse_handler(self, mouse_event: MouseEvent):
+        if mouse_event.event_type == MouseEventType.MOUSE_UP and mouse_event.button == MouseButton.RIGHT:
+            if callable(self._on_right_click):
+                self._on_right_click()
+            return None
+        return super().mouse_handler(mouse_event)
 
 
 def run_fullscreen_tui(cli_mod: Any, client: httpx.Client, base_url: str, token: str) -> Tuple[int, bool]:
@@ -49,7 +66,11 @@ def run_fullscreen_tui(cli_mod: Any, client: httpx.Client, base_url: str, token:
 
     prompt_prefix = Window(width=2, content=FormattedTextControl(lambda: [("class:prompt", "❯ ")]), dont_extend_height=True)
     composer_input = Window(
-        content=BufferControl(buffer=input_buffer, focus_on_click=True),
+        content=_ComposerBufferControl(
+            buffer=input_buffer,
+            focus_on_click=True,
+            on_right_click=lambda: sess.paste.paste_into_composer(input_buffer),
+        ),
         height=Dimension(min=1, max=6),
         dont_extend_height=True,
         wrap_lines=True,
@@ -98,6 +119,11 @@ def run_fullscreen_tui(cli_mod: Any, client: httpx.Client, base_url: str, token:
         out_vt.disable_mouse_support = lambda: out_vt.write_raw("\x1b[?1000l\x1b[?1002l\x1b[?1015l\x1b[?1006l\x1b[?1003l")
 
     sess.app = app
+    try:
+        sys.stdout.write("\x1b]0;Gemini Web Bridge CLI\x07")
+        sys.stdout.flush()
+    except Exception:
+        pass
     sess.emit_banner()
 
     stop_ev = threading.Event()
