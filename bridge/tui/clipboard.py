@@ -217,7 +217,11 @@ def clipboard_get_image_bytes() -> Optional[Tuple[bytes, str, str]]:
 
         if not (has_hdrop or has_png or has_dibv5 or has_dib or has_bmp):
             return None
-        if not user32.OpenClipboard(None):
+        for _ in range(6):
+            if user32.OpenClipboard(None):
+                break
+            time.sleep(0.025)
+        else:
             return None
         try:
             if has_hdrop:
@@ -239,6 +243,9 @@ def clipboard_get_image_bytes() -> Optional[Tuple[bytes, str, str]]:
                         try:
                             raw = ctypes.string_at(ptr, sz)
                             if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                                iend = raw.find(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+                                if iend != -1:
+                                    raw = raw[: iend + 12]
                                 return raw, ".png", f"clip_{stamp}_{rand}.png"
                         finally:
                             kernel32.GlobalUnlock(h)
@@ -309,6 +316,7 @@ class PasteManager:
         self.counter = 0
         self.registry: Dict[str, Dict[str, str]] = {}
         self.last_collapsed: Dict[str, Any] = {"chip": "", "text": "", "ts": 0.0}
+        self.last_paste_ts: float = 0.0
 
     def reset_last_collapsed(self) -> None:
         self.last_collapsed.update({"chip": "", "text": "", "ts": 0.0})
@@ -375,6 +383,7 @@ class PasteManager:
     def handle_text_paste(self, buf: Optional[Buffer], raw_text: str) -> None:
         if buf is None or not raw_text:
             return
+        self.last_paste_ts = time.monotonic()
         norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
 
         local_file = self._detect_single_local_file(norm)
@@ -445,6 +454,7 @@ class PasteManager:
     def paste_into_composer(self, buf: Optional[Buffer]) -> None:
         if buf is None:
             return
+        self.last_paste_ts = time.monotonic()
         file_tuple = clipboard_get_image_bytes()
         if file_tuple is not None:
             raw_bytes, ext, fname = file_tuple
