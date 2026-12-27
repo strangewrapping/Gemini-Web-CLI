@@ -81,6 +81,16 @@
       return;
     }
 
+    if (type === 'DOWNLOAD_FILE') {
+      try {
+        const res = await W.downloadFileViaExtension(msg);
+        W.wsSend(Object.assign({ type: 'DOWNLOAD_FILE_RESULT', requestId: msg.requestId || null }, res || { ok: false, error: 'Download failed' }));
+      } catch (err) {
+        W.wsSend({ type: 'DOWNLOAD_FILE_RESULT', requestId: msg.requestId || null, ok: false, error: String(err && err.message || err) });
+      }
+      return;
+    }
+
     if (type === 'RELOAD_EXTENSION') {
       W.wsSend({ type: 'RELOAD_ACK', requestId: msg.requestId || null, ok: true });
       if (chrome.runtime && typeof chrome.runtime.reload === 'function') {

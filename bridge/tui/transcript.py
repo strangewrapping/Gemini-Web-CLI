@@ -95,7 +95,7 @@ class TranscriptControl(UIControl):
             new_logical: List[StyleAndTextTuples] = []
             for l_idx, frags in enumerate(self._logical_lines):
                 bid = self._logical_blocks[l_idx] if l_idx < len(self._logical_blocks) else None
-                if bid and bid.startswith("code_"):
+                if bid and (bid.startswith("code_") or bid.startswith("media_")):
                     new_logical.append(frags)
                 else:
                     new_logical.append([(retheme_pt_style_str(st, t_key), txt) for st, txt in frags])

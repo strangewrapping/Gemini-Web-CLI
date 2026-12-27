@@ -14,8 +14,10 @@ MANIFEST_CHROME = EXT_DIR / "manifest.json"
 MANIFEST_FIREFOX = EXT_DIR / "manifest.firefox.json"
 SERVICE_WORKER = EXT_DIR / "src" / "background" / "service-worker.js"
 BRIDGE_WS_USAGE = EXT_DIR / "src" / "background" / "bridge-ws-usage.js"
+BRIDGE_WS_MEDIA = EXT_DIR / "src" / "background" / "bridge-ws-media.js"
 BRIDGE_WS_COMMANDS = EXT_DIR / "src" / "background" / "bridge-ws-commands.js"
 BRIDGE_WS = EXT_DIR / "src" / "background" / "bridge-ws.js"
+DOM_MEDIA = EXT_DIR / "src" / "content" / "bridge" / "dom-media.js"
 BUILD_SCRIPT = ROOT / "scripts" / "build-firefox-ext.sh"
 GITIGNORE = ROOT / ".gitignore"
 
@@ -39,6 +41,7 @@ def test_firefox_manifest_structure():
         "src/shared/bridge-bootstrap.js",
         "src/background/service-worker.js",
         "src/background/bridge-ws-usage.js",
+        "src/background/bridge-ws-media.js",
         "src/background/bridge-ws-commands.js",
         "src/background/bridge-ws.js",
     ]
@@ -72,13 +75,19 @@ def test_import_scripts_are_guarded():
 
 
 def test_background_js_syntax():
-    for js_path in (SERVICE_WORKER, BRIDGE_WS_USAGE, BRIDGE_WS_COMMANDS, BRIDGE_WS):
+    for js_path in (SERVICE_WORKER, BRIDGE_WS_USAGE, BRIDGE_WS_MEDIA, BRIDGE_WS_COMMANDS, BRIDGE_WS, DOM_MEDIA):
         res = subprocess.run(
             ["node", "--check", str(js_path)],
             capture_output=True,
             text=True,
         )
         assert res.returncode == 0, f"Syntax error in {js_path}: {res.stderr}"
+
+
+def test_dom_media_and_direct_downloads():
+    script = ROOT / "tests" / "test_dom_media.cjs"
+    res = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=15)
+    assert res.returncode == 0, f"test_dom_media.cjs failed:\n{res.stdout}\n{res.stderr}"
 
 
 def test_persistent_usage_monitor_tab():

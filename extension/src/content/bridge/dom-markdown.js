@@ -253,7 +253,14 @@
           });
         });
         if (resp && resp.ok && resp.data && resp.data.dataBase64) {
-          captured.push({ mimeType: resp.data.mimeType || 'image/png', dataBase64: resp.data.dataBase64, alt: img.alt || 'Generated image' });
+          captured.push({
+            mimeType: resp.data.mimeType || 'image/png',
+            dataBase64: resp.data.dataBase64,
+            alt: img.alt || 'Generated image',
+            width: resp.data.width || w || 0,
+            height: resp.data.height || h || 0,
+            previewRgb: resp.data.previewRgb || null
+          });
         }
       } catch (e) { /* skip broken image */ }
     }

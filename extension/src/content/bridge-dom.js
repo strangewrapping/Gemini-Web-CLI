@@ -149,6 +149,13 @@
       return true;
     }
 
+    if (msg.type === 'BRIDGE_READ_BOUND_BLOB') {
+      D.readBoundBlobUrl(msg.payload || {})
+        .then(function (r) { sendResponse(r); })
+        .catch(function (e) { sendResponse({ ok: false, error: String(e && e.message || e) }); });
+      return true;
+    }
+
     if (msg.type === 'BRIDGE_SCRAPE_USAGE_INLINE') {
       const txt = document.body ? D.normText(document.body.innerText) : '';
       const curM = txt.match(/(?:Current\s+usage|当前用量)[^0-9%]{0,40}(\d{1,3})\s*%/i);

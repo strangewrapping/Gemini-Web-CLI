@@ -214,11 +214,14 @@ async def stream_turn_chunks(
         cur_apply_prefix = apply_prefix
         for attempt in range(2):
             retrying = False
+            chip_fell_back = False
             async for ev in exec_turn(
                 ext, prompt_to_send, parsed.images, apply_prefix=cur_apply_prefix, new_chat=False,
                 model_alias=model_alias, target_tab_id=pinned_tab_id, strict_target_tab=bool(ephemeral_req and pinned_tab_id),
             ):
-                if ev["kind"] in {"tool_event", "bridge_notice"}:
+                if ev["kind"] in {"tool_event", "bridge_notice", "media_output", "file_output"}:
+                    if ev["kind"] == "bridge_notice" and isinstance(ev.get("event"), dict) and ev["event"].get("stage") == "chip_fallback":
+                        chip_fell_back = True
                     yield {"bridgeEvent": ev["event"]}
                 elif ev["kind"] == "thought":
                     yield build_gemini_chunk(ev["text"], thought=True, model_version=model_alias)
@@ -248,8 +251,8 @@ async def stream_turn_chunks(
                                 cur_apply_prefix = True
                                 retrying = True
                                 break
-                    elif tool_cards > 0 or cur_apply_prefix:
-                        mark_mcp_warm(state)
+                    elif tool_cards > 0 or (cur_apply_prefix and not chip_fell_back):
+                        mark_mcp_warm(state, conv_id=str(ev.get("conversation_url") or ext.url or ""))
 
                     in_t, out_t = int(ev.get("in_tokens") or 0), int(ev.get("out_tokens") or 0)
                     usage_meta = {"promptTokenCount": in_t, "candidatesTokenCount": out_t, "totalTokenCount": in_t + out_t}

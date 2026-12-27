@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 from bridge.i18n import available_languages, get_language, t
+from bridge.media_store import classify_media_kind
 
 from .clipboard import clipboard_set
+from .media_cards import emit_file_download_card, emit_image_preview_card
 
 
 def set_permission_mode_sync(sess: Any, mode: str, *, silent: bool = False) -> None:
@@ -78,7 +81,7 @@ def is_instant_local_command(raw_text: str) -> bool:
         "/help", "help", "?",
         "/cls", "/clear screen",
         "/deny", "/context", "/status", "/doctor",
-        "/mcp", "/lsm",
+        "/mcp", "/lsm", "/preview", "/media",
     }:
         return True
     if any(
@@ -86,7 +89,7 @@ def is_instant_local_command(raw_text: str) -> bool:
         for cmd in (
             "/theme", "/lang", "/trace", "/browser", "/webwindow",
             "/perm", "/permissions", "/allow", "/copy", "/queue",
-            "/cd", "/add-dir",
+            "/cd", "/add-dir", "/preview", "/media",
         )
     ):
         return True
@@ -257,6 +260,9 @@ def run_local_command_direct(sess: Any, user_in: str, *, use_dedicated_client: b
     if low == "/copy" or low.startswith("/copy "):
         return _handle_copy_command(sess, console, low)
 
+    if low in {"/preview", "/media"} or low.startswith(("/preview ", "/media ")):
+        return _handle_preview_command(sess, console, user_in.strip(), use_dedicated_client=use_dedicated_client)
+
     if low in {"/help", "help", "?"}:
         sess.cli_mod.print_help(console)
         sess.writer.flush()
@@ -340,4 +346,52 @@ def _handle_copy_command(sess: Any, console: Any, low: str) -> bool:
     else:
         console.print("[#ef4444]写入剪贴板失败。[/]")
     sess.writer.flush()
+    return True
+
+
+def _handle_preview_command(sess: Any, console: Any, raw_in: str, *, use_dedicated_client: bool = False) -> bool:
+    arg = raw_in.split(" ", 1)[1].strip() if " " in raw_in else ""
+    if arg:
+        cleaned = arg.strip().strip('"').strip("'")
+        p = Path(cleaned).expanduser()
+        if not p.is_absolute():
+            p = (sess.feature_router.cwd / p).resolve()
+        if not p.is_file():
+            console.print(f"[#ef4444]未找到文件:[/] {p}")
+            sess.writer.flush()
+            return True
+        kind = classify_media_kind("", p.name)
+        if kind == "image":
+            emit_image_preview_card(sess, {"path": str(p), "filename": p.name, "alt": p.name, "size_bytes": p.stat().st_size})
+        else:
+            emit_file_download_card(
+                sess,
+                {"path": str(p), "filename": p.name, "ext": p.suffix.lower(), "size_bytes": p.stat().st_size, "source_type": "local"},
+            )
+        sess.invalidate()
+        return True
+
+    try:
+        if use_dedicated_client:
+            with httpx.Client(trust_env=False) as c_loc:
+                r = c_loc.get(f"{sess.base_url}/api/media", timeout=6.0)
+        else:
+            r = sess.client.get(f"{sess.base_url}/api/media", timeout=6.0)
+        items = (r.json() or {}).get("items") if r.status_code == 200 else []
+    except Exception as exc:
+        console.print(f"[#ef4444]读取媒体列表失败:[/] {exc}")
+        sess.writer.flush()
+        return True
+
+    if not items:
+        console.print("[#7c85a6]暂无已生成的图片或文件（用法: /preview <本地文件路径>）。[/]")
+        sess.writer.flush()
+        return True
+
+    for it in items[:3]:
+        if classify_media_kind(str(it.get("mime_type") or ""), str(it.get("filename") or "")) == "image":
+            emit_image_preview_card(sess, it)
+        else:
+            emit_file_download_card(sess, {**it, "source_type": "local"})
+    sess.invalidate()
     return True

@@ -171,6 +171,9 @@
       D.sendBridgeEvent({ type: 'TURN_STAGE', turnId: turnId, stage: 'sending' });
 
       const turnHasVideo = images.some(function (im) { return String((im && im.mimeType) || '').toLowerCase().startsWith('video/'); });
+      const preSubmitConvId = D.extractConversationIdFromUrl((typeof location !== 'undefined' && location.href) || '');
+      const hadNonEmptyPrompt = !!String(text || '').trim();
+      const submitAckTimeoutMs = Math.max(2000, Number(payload.submitAckTimeoutMs) || 12000);
       let sent = false;
       const sendDeadline = Date.now() + (turnHasVideo ? 35000 : 5000);
       while (Date.now() < sendDeadline) {
@@ -190,24 +193,53 @@
         if (!turnState.promptSubmitted) { try { D.clearEditor(editor); } catch (e) {} }
         return;
       }
+
+      const isSubmitAccepted = function (clearPolls) {
+        if (D.isStopButtonVisible() || D.getResponseContainers().length > beforeRespCount || D.countExistingUserTurns() > existingUserTurns) {
+          return true;
+        }
+        const curConvId = D.extractConversationIdFromUrl((typeof location !== 'undefined' && location.href) || '');
+        if (curConvId && curConvId !== preSubmitConvId) return true;
+        if (hadNonEmptyPrompt && clearPolls >= 2) {
+          const h = typeof D.detectPageHealthIssues === 'function' ? D.detectPageHealthIssues() : { healthy: true };
+          if (h.healthy) return true;
+        }
+        return false;
+      };
+
       if (!sent) {
         turnState.promptSubmitted = true;
         editor.focus();
         editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-        await D.sleep(800);
+        const enterDeadline = Date.now() + Math.min(submitAckTimeoutMs, 6000);
+        let clearPolls = 0;
+        while (Date.now() < enterDeadline && !turnState.cancelled) {
+          await D.sleep(250);
+          const edNow = D.findEditor() || editor;
+          clearPolls = (hadNonEmptyPrompt && edNow && !(edNow.innerText || '').trim()) ? (clearPolls + 1) : 0;
+          if (isSubmitAccepted(clearPolls)) break;
+        }
         if (turnState.cancelled) return;
-        if (!D.isStopButtonVisible() && D.getResponseContainers().length <= beforeRespCount && D.countExistingUserTurns() <= existingUserTurns) {
+        if (!isSubmitAccepted(clearPolls)) {
           turnState.emitError('send_failed', 'Could not submit prompt (Send button stayed disabled — please restore the Gemini browser window from minimized/hidden state).');
           return;
         }
       } else {
-        const ackDeadline = Date.now() + 6000;
-        while (Date.now() < ackDeadline && !turnState.cancelled && !D.isStopButtonVisible() &&
-               D.getResponseContainers().length <= beforeRespCount && D.countExistingUserTurns() <= existingUserTurns) {
+        const ackDeadline = Date.now() + submitAckTimeoutMs;
+        let clearPolls = 0;
+        while (Date.now() < ackDeadline && !turnState.cancelled) {
+          const edNow = D.findEditor() || editor;
+          clearPolls = (hadNonEmptyPrompt && edNow && !(edNow.innerText || '').trim()) ? (clearPolls + 1) : 0;
+          if (isSubmitAccepted(clearPolls)) break;
+          const submitErr = D.detectComposerOrPageError(null);
+          if (submitErr) {
+            turnState.emitError(submitErr.code, submitErr.error);
+            return;
+          }
           await D.sleep(250);
         }
         if (turnState.cancelled) return;
-        if (!D.isStopButtonVisible() && D.getResponseContainers().length <= beforeRespCount && D.countExistingUserTurns() <= existingUserTurns) {
+        if (!isSubmitAccepted(clearPolls)) {
           turnState.emitError('send_failed', 'Gemini did not accept the submitted prompt. Check the page and try again.');
           return;
         }
@@ -238,6 +270,12 @@
       const outputImages = await D.captureResponseImages(targetResp, minCapturePx);
       if (outputImages.length) {
         D.sendBridgeEvent({ type: 'OUTPUT_IMAGES', turnId: turnId, images: outputImages });
+      }
+      if (typeof D.captureResponseFiles === 'function') {
+        const outputFiles = D.captureResponseFiles(targetResp);
+        if (outputFiles.length) {
+          D.sendBridgeEvent({ type: 'OUTPUT_FILES', turnId: turnId, files: outputFiles });
+        }
       }
 
       if (targetResp && !turnState.cancelled) {

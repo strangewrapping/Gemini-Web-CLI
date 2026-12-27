@@ -350,6 +350,7 @@ if (typeof importScripts === 'function') {
   importScripts(
     '/src/shared/bridge-bootstrap.js',
     '/src/background/bridge-ws-usage.js',
+    '/src/background/bridge-ws-media.js',
     '/src/background/bridge-ws-commands.js',
     '/src/background/bridge-ws.js'
   );

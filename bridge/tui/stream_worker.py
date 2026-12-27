@@ -11,9 +11,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
-from bridge.i18n import t
+from bridge.i18n import get_language, t
 
 from .code_cards import TuiMarkdownStreamer
+from .media_cards import emit_file_download_card, emit_image_preview_card
 from .turn_ui import (
     emit_settlement_and_hints,
     emit_tool_event,
@@ -55,6 +56,7 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
     last_usage_meta: Optional[Dict[str, Any]] = None
     bridge_error: Optional[Dict[str, Any]] = None
     chip_fallback_used = False
+    rendered_image_urls: set[str] = set()
     sess.pending_approval["active"] = False
 
     with sess.busy_lock:
@@ -118,6 +120,24 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                             bridge_error = frame["bridgeError"]
 
                         b_ev = frame.get("bridgeEvent")
+                        if isinstance(b_ev, dict) and b_ev.get("type") == "MEDIA_OUTPUT":
+                            has_output = True
+                            streamer.flush()
+                            for m_item in b_ev.get("items") or []:
+                                if isinstance(m_item, dict):
+                                    emit_image_preview_card(sess, m_item)
+                                    if m_item.get("file_url"):
+                                        rendered_image_urls.add(str(m_item["file_url"]))
+                            sess.invalidate()
+                            continue
+                        if isinstance(b_ev, dict) and b_ev.get("type") == "FILE_OUTPUT":
+                            has_output = True
+                            streamer.flush()
+                            for f_item in b_ev.get("items") or []:
+                                if isinstance(f_item, dict):
+                                    emit_file_download_card(sess, f_item)
+                            sess.invalidate()
+                            continue
                         if isinstance(b_ev, dict) and b_ev.get("type") == "TOOL_EVENT":
                             has_output = True
                             emit_tool_event(sess, b_ev, started_at, emitted_tool_keys)
@@ -139,6 +159,7 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                     "lsm_restarted": "LSM 刚重启",
                                     "idle_timeout": "闲置超时",
                                     "after_disconnect": "上轮断开",
+                                    "new_conversation": "新对话首轮",
                                     "session_cold": "首轮建连",
                                 }
                                 rsn_lbl = rsn_map.get(str(b_ev.get("detail") or ""), "待唤醒")
@@ -191,7 +212,8 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                     if not hide_thoughts:
                                         if expand_thoughts:
                                             if not in_expanded_thought:
-                                                sess.transcript.append_ansi_lines("\033[1;38;2;34;211;238m✦\033[0m \033[1;38;2;192;132;252mThinking\033[0m")
+                                                th_hdr = "Thinking" if get_language() == "en" else "思考过程"
+                                                sess.transcript.append_ansi_lines(f"\033[1;38;2;34;211;238m✦\033[0m \033[1;38;2;192;132;252m{th_hdr}\033[0m")
                                                 in_expanded_thought = True
                                             for tln in txt.splitlines():
                                                 if tln.strip():
@@ -212,9 +234,14 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                         if thought_started is not None:
                                             thought_elapsed = max(1, int(time.monotonic() - thought_started))
                                         if thought_steps and not expand_thoughts and not hide_thoughts:
+                                            th_sum = (
+                                                f"Thought for {thought_elapsed}s · {len(thought_steps)} steps "
+                                                if get_language() == "en"
+                                                else f"已思考 {thought_elapsed} 秒 · {len(thought_steps)} 步 "
+                                            )
                                             sess.transcript.append_ansi_lines(
                                                 f"\033[38;2;244;114;182m✦\033[0m \033[38;2;148;163;184m"
-                                                f"Thought for {thought_elapsed}s · {len(thought_steps)} steps "
+                                                f"{th_sum}"
                                                 f"({t('cli.trace.hint_expand')})\033[0m\n"
                                             )
                                         elif in_expanded_thought:
@@ -225,20 +252,29 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                             sess.busy_state["detail"] = ""
                                         sess.invalidate()
                                     answer_chunks.append(txt)
-                                    if len(txt) <= 8 or streamer.is_inside_collapsed_code():
-                                        streamer.feed(txt)
+                                    display_txt = txt
+                                    if rendered_image_urls and "[Generated Image " in display_txt:
+                                        kept_lns = [
+                                            ln for ln in display_txt.splitlines(keepends=True)
+                                            if not any(u in ln for u in rendered_image_urls)
+                                        ]
+                                        display_txt = "".join(kept_lns)
+                                        if not display_txt.strip():
+                                            continue
+                                    if len(display_txt) <= 8 or streamer.is_inside_collapsed_code():
+                                        streamer.feed(display_txt)
                                     else:
-                                        t_len = len(txt)
+                                        t_len = len(display_txt)
                                         step, delay = (3, 0.018) if t_len <= 90 else ((6, 0.016) if t_len <= 280 else (14, 0.014))
                                         pos_p = 0
                                         while pos_p < t_len:
                                             if abort_ev.is_set():
                                                 break
                                             if streamer.is_inside_collapsed_code():
-                                                streamer.feed(txt[pos_p:])
+                                                streamer.feed(display_txt[pos_p:])
                                                 break
                                             end_p = min(t_len, pos_p + step)
-                                            streamer.feed(txt[pos_p:end_p])
+                                            streamer.feed(display_txt[pos_p:end_p])
                                             pos_p = end_p
                                             if pos_p < t_len:
                                                 time.sleep(delay)
@@ -247,13 +283,19 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
         streamer.flush()
         if not has_answer and thought_steps and not expand_thoughts and not hide_thoughts:
             thought_elapsed = max(1, int(time.monotonic() - (thought_started or started_at)))
+            th_sum = (
+                f"Thought for {thought_elapsed}s · {len(thought_steps)} steps "
+                if get_language() == "en"
+                else f"已思考 {thought_elapsed} 秒 · {len(thought_steps)} 步 "
+            )
             sess.transcript.append_ansi_lines(
                 f"\033[38;2;244;114;182m✦\033[0m \033[38;2;148;163;184m"
-                f"Thought for {thought_elapsed}s · {len(thought_steps)} steps "
+                f"{th_sum}"
                 f"({t('cli.trace.hint_expand')})\033[0m"
             )
         if not has_output:
-            sess.transcript.append_ansi_lines("\033[38;2;100;116;139m(empty response)\033[0m")
+            empty_lbl = "(empty response)" if get_language() == "en" else "（空回复）"
+            sess.transcript.append_ansi_lines(f"\033[38;2;100;116;139m{empty_lbl}\033[0m")
 
         ans_md = "".join(answer_chunks)
         emit_settlement_and_hints(

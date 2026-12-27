@@ -38,6 +38,15 @@ MIME_TO_EXT = {
     "text/javascript": ".js",
     "text/x-python": ".py",
     "application/rtf": ".rtf",
+    "application/zip": ".zip",
+    "application/x-zip-compressed": ".zip",
+    "application/x-7z-compressed": ".7z",
+    "application/vnd.rar": ".rar",
+    "application/x-tar": ".tar",
+    "application/gzip": ".gz",
+    "application/epub+zip": ".epub",
+    "audio/mpeg": ".mp3",
+    "audio/wav": ".wav",
 }
 EXT_TO_MIME = {
     ".png": "image/png",
@@ -80,6 +89,15 @@ EXT_TO_MIME = {
     ".sh": "text/plain",
     ".ps1": "text/plain",
     ".rtf": "application/rtf",
+    ".zip": "application/zip",
+    ".7z": "application/x-7z-compressed",
+    ".rar": "application/vnd.rar",
+    ".tar": "application/x-tar",
+    ".gz": "application/gzip",
+    ".tgz": "application/gzip",
+    ".epub": "application/epub+zip",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
 }
 ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 ALLOWED_VIDEO_MIMES = frozenset({"video/mp4", "video/webm"})
@@ -106,6 +124,15 @@ ALLOWED_DOC_MIMES = frozenset(
         "text/javascript",
         "text/x-python",
         "application/rtf",
+        "application/zip",
+        "application/x-zip-compressed",
+        "application/x-7z-compressed",
+        "application/vnd.rar",
+        "application/x-tar",
+        "application/gzip",
+        "application/epub+zip",
+        "audio/mpeg",
+        "audio/wav",
     }
 )
 ALLOWED_MEDIA_MIMES = ALLOWED_IMAGE_MIMES | ALLOWED_VIDEO_MIMES | ALLOWED_DOC_MIMES

@@ -109,24 +109,6 @@
     return { tab: created, created: true };
   }
 
-  async function fetchImageAsBase64(url) {
-    const resp = await fetch(url, { credentials: 'include' });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const contentType = resp.headers.get('content-type') || 'image/png';
-    const buf = await resp.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
-    }
-    return {
-      mimeType: contentType.split(';')[0].trim(),
-      dataBase64: btoa(binary),
-      sizeBytes: bytes.length
-    };
-  }
-
   async function runUsageScrapeInTab(tabId, isReuse) {
     const results = await chrome.scripting.executeScript({
       target: { tabId: tabId },
@@ -418,6 +400,5 @@
   W.ensureUsageTabIdLoaded = ensureUsageTabIdLoaded;
   W.getUsageTabId = function () { return usageTabId; };
   W.setUsageTabId = setUsageTabId;
-  W.fetchImageAsBase64 = fetchImageAsBase64;
   W.scrapeOfficialUsage = scrapeOfficialUsage;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

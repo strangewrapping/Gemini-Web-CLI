@@ -33,6 +33,7 @@ def get_slash_commands() -> list[Tuple[str, str]]:
         ("/raw", t("cmd.raw")),
         ("/trace", t("cmd.trace")),
         ("/copy", t("cmd.copy")),
+        ("/preview", "在终端预览最近生成的图片/文件，或 /preview <文件路径>"),
         ("/lang", t("cmd.lang")),
         ("/cls", "仅清空当前终端屏幕（不清空网页对话）"),
         ("/help", t("cmd.help")),

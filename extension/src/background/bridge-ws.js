@@ -31,6 +31,7 @@
     'src/content/bridge/dom-mode-health.js',
     'src/content/bridge/dom-composer.js',
     'src/content/bridge/dom-markdown.js',
+    'src/content/bridge/dom-media.js',
     'src/content/bridge/dom-conversations.js',
     'src/content/bridge/dom-conv-manage.js',
     'src/content/bridge/dom-turn-stream.js',

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import base64
+import os
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
@@ -140,3 +144,136 @@ def register_media_routes(app: FastAPI, state: Any) -> None:
         mdir.mkdir(parents=True, exist_ok=True)
         ok, err = _open_local(mdir)
         return JSONResponse({"ok": True, "path": str(mdir)} if ok else {"ok": False, "error": err or "Failed to open media folder"})
+
+    _EXEC_EXTS = frozenset({
+        ".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js",
+        ".jse", ".wsf", ".wsh", ".scr", ".com", ".pif", ".hta", ".reg", ".jar", ".lnk",
+    })
+    _downloaded_paths: set[Path] = set()
+
+    def _downloads_dir() -> Path:
+        dl = Path.home() / "Downloads"
+        dl.mkdir(parents=True, exist_ok=True)
+        return dl
+
+    def _safe_filename(name: str, fallback: str = "download") -> str:
+        clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", (name or "").strip()).strip(". ")
+        return (clean[:120] or fallback)
+
+    def _unique_dest(folder: Path, filename: str) -> Path:
+        clean = _safe_filename(filename)
+        dest = folder / clean
+        if not dest.exists():
+            return dest
+        stem, suffix = dest.stem, dest.suffix
+        for idx in range(1, 200):
+            cand = folder / f"{stem} ({idx}){suffix}"
+            if not cand.exists():
+                return cand
+        return folder / f"{stem}_{os.getpid()}{suffix}"
+
+    def _resolve_allowed_local_file(raw_path: str) -> Optional[Path]:
+        if not raw_path:
+            return None
+        try:
+            target = Path(raw_path).expanduser().resolve()
+        except Exception:
+            return None
+        if not target.is_file():
+            return None
+        if target in _downloaded_paths:
+            return target
+        roots = [state.media_store.media_dir.resolve(), _downloads_dir().resolve(), Path.cwd().resolve()]
+        lsm_sess = Path(os.environ.get("LSM_STANDALONE_ROOT", r"D:\LSM-Standalone")) / "runtime" / "session.json"
+        if lsm_sess.is_file():
+            try:
+                import json as _json
+                ws_root = _json.loads(lsm_sess.read_text(encoding="utf-8")).get("workspace_root")
+                if ws_root:
+                    roots.append(Path(str(ws_root)).expanduser().resolve())
+            except Exception:
+                pass
+        if any(target == r or r in target.parents for r in roots):
+            return target
+        return None
+
+    @app.post("/api/media/save-to-downloads")
+    async def api_save_to_downloads(request: Request) -> JSONResponse:
+        body = await request.json()
+        raw_path = str(body.get("path") or "").strip()
+        target = _resolve_allowed_local_file(raw_path)
+        if not target:
+            raise HTTPException(status_code=404, detail="Source media file not found or outside allowed directories.")
+        dl_dir = _downloads_dir()
+        desired_name = _safe_filename(str(body.get("filename") or target.name), target.name)
+        if Path(desired_name).suffix == "" and target.suffix:
+            desired_name += target.suffix
+        dest = _unique_dest(dl_dir, desired_name)
+        try:
+            shutil.copy2(target, dest)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "saved_path": str(dest), "size_bytes": dest.stat().st_size})
+
+    @app.post("/api/media/open-path")
+    async def api_open_media_path(request: Request) -> JSONResponse:
+        body = await request.json()
+        target = _resolve_allowed_local_file(str(body.get("path") or "").strip())
+        if not target:
+            raise HTTPException(status_code=404, detail="File not found or outside allowed directories.")
+        if target.suffix.lower() in _EXEC_EXTS:
+            if os.name == "nt":
+                try:
+                    subprocess.Popen(["explorer.exe", "/select,", str(target)])
+                    return JSONResponse({"ok": True, "revealed": True, "path": str(target)})
+                except Exception as exc:
+                    return JSONResponse({"ok": False, "error": str(exc)})
+            ok, err = _open_local(target.parent)
+            return JSONResponse({"ok": ok, "revealed": True, "error": err})
+        ok, err = _open_local(target)
+        return JSONResponse({"ok": True, "path": str(target)} if ok else {"ok": False, "error": err or "Failed to open file"})
+
+    @app.post("/api/media/download-remote")
+    async def api_download_remote_file(request: Request) -> JSONResponse:
+        body = await request.json()
+        url = str(body.get("url") or "").strip()
+        filename = _safe_filename(str(body.get("filename") or "attachment"), "attachment")
+        source_type = str(body.get("source_type") or "url").strip().lower()
+        if not url or not re.match(r"^(?:https?://|blob:|data:)", url, re.IGNORECASE):
+            raise HTTPException(status_code=400, detail="Missing or unsupported bound download URL.")
+        ext = state.get_active_extension()
+        if not ext:
+            raise HTTPException(status_code=503, detail="Extension not connected.")
+        try:
+            resp = await state.send_ext_request(
+                ext,
+                {"type": "DOWNLOAD_FILE", "url": url, "filename": filename, "sourceType": source_type},
+                timeout_s=125.0,
+            )
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+        if not resp or not resp.get("ok"):
+            return JSONResponse({"ok": False, "error": str((resp or {}).get("error") or "Browser download failed.")})
+
+        local_path = str(resp.get("localPath") or "").strip()
+        if local_path:
+            p = Path(local_path)
+            try:
+                _downloaded_paths.add(p.resolve())
+            except Exception:
+                pass
+            sz = int(resp.get("sizeBytes") or (p.stat().st_size if p.is_file() else 0))
+            return JSONResponse({"ok": True, "local_path": local_path, "size_bytes": sz, "filename": p.name})
+
+        b64 = str(resp.get("dataBase64") or "")
+        if b64:
+            try:
+                raw = base64.b64decode(b64)
+            except Exception as exc:
+                return JSONResponse({"ok": False, "error": f"Invalid base64 payload: {exc}"})
+            dest = _unique_dest(_downloads_dir(), filename)
+            dest.write_bytes(raw)
+            return JSONResponse({"ok": True, "local_path": str(dest), "size_bytes": len(raw), "filename": dest.name})
+
+        return JSONResponse({"ok": False, "error": "Extension returned neither localPath nor file payload."})

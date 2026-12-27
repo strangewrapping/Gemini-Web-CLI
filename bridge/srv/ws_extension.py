@@ -5,15 +5,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import secrets
 import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
+
+from bridge.features.updater import APP_VERSION as BRIDGE_VERSION, MIN_EXTENSION_VERSION
 
 from .config_helpers import _extract_conv_id, persist_config as save_config
 from .state import ExtensionConnection
@@ -21,11 +24,52 @@ from .ws_sync import initial_post_connect_sync
 
 logger = logging.getLogger("gemini_bridge")
 
+
+def build_health_payload(state: Any) -> Dict[str, Any]:
+    ext = state.get_active_extension()
+    return {
+        "ok": True,
+        "pid": os.getpid(),
+        "version": BRIDGE_VERSION,
+        "min_extension_version": MIN_EXTENSION_VERSION,
+        "extension_connected": ext is not None,
+        "editor_ready": bool(getattr(ext, "editor_ready", False)) if ext is not None else False,
+        "page_healthy": bool(getattr(ext, "page_healthy", True)) if ext is not None else False,
+        "page_issue": str(getattr(ext, "page_issue", "") or "") if ext is not None else "offline",
+        "page_issue_detail": str(getattr(ext, "page_issue_detail", "") or "") if ext is not None else "",
+        "active_profile": state.active_profile_id(),
+        "uptime_s": int(time.time() - state.started_at),
+        "busy": state.turn_lock.locked(),
+        "lock_owner": state.turn_lock_owner,
+    }
+
+
+async def recheck_extension_page_health(state: Any, ext: ExtensionConnection, timeout_s: float = 3.5) -> bool:
+    """Re-verify an unhealthy extension tab via live INSPECT_DOM before rejecting a turn or callback."""
+    if getattr(ext, "page_healthy", True):
+        return True
+    try:
+        resp = await state.send_ext_request(ext, {"type": "INSPECT_DOM", "action": "summary"}, timeout_s=timeout_s)
+        data = (resp or {}).get("data") if isinstance(resp, dict) else None
+        if isinstance(data, dict):
+            if "pageHealthy" in data:
+                ext.page_healthy = bool(data.get("pageHealthy"))
+                ext.page_issue = str(data.get("pageIssue") or "")
+                ext.page_issue_detail = str(data.get("pageIssueDetail") or "")
+            if "editorFound" in data:
+                ext.editor_ready = bool(data.get("editorFound"))
+            if data.get("url"):
+                ext.url = str(data["url"])
+            await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+    except Exception as exc:
+        logger.debug("Live page health recheck skipped: %s", exc)
+    return bool(getattr(ext, "page_healthy", True))
+
 _ACK_MSG_TYPES = frozenset({
     "MODELS_LIST", "THINKING_RESULT", "CHAT_MODE_RESULT", "PERMISSION_MODE_RESULT", "APPROVAL_RESULT",
     "CONVERSATIONS_LIST", "CONVERSATION_OPENED", "CONVERSATION_EXTRACTED", "CONVERSATION_RENAMED",
     "CONVERSATION_DELETED", "STOP_TURN_RESULT", "DOM_INSPECT_RESULT", "NEW_CHAT_DONE",
-    "UPLOAD_RESULT", "RELOAD_ACK", "COMMAND_ERROR",
+    "UPLOAD_RESULT", "DOWNLOAD_FILE_RESULT", "RELOAD_ACK", "COMMAND_ERROR",
 })
 
 
@@ -79,6 +123,18 @@ def register_ws_routes(app: FastAPI, state: Any, static_dir: Path, trusted_origi
                         "message": msg.get("message", ""), "resetAt": msg.get("resetAt", ""),
                         "ts": datetime.now().isoformat(timespec="seconds"),
                     }
+                    await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                    continue
+
+                if mtype == "HEALTH_CHANGED":
+                    if "pageHealthy" in msg:
+                        conn.page_healthy = bool(msg.get("pageHealthy"))
+                        conn.page_issue = str(msg.get("pageIssue") or "")
+                        conn.page_issue_detail = str(msg.get("pageIssueDetail") or "")
+                    if "editorReady" in msg:
+                        conn.editor_ready = bool(msg.get("editorReady"))
+                    if msg.get("url"):
+                        conn.url = str(msg["url"])
                     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
                     continue
 
@@ -145,7 +201,11 @@ def _apply_hello_update(state: Any, conn: ExtensionConnection, msg: dict) -> Non
     if msg.get("url") is not None:
         conn.url = str(msg.get("url") or "")
     new_cid = _extract_conv_id(conn.url)
-    if prev_cid and new_cid and prev_cid != new_cid:
+    cur_sess_cid = str(getattr(state.session, "conv_id", "") or "").strip()
+    if new_cid:
+        if (prev_cid and prev_cid != new_cid) or (cur_sess_cid and cur_sess_cid != new_cid):
+            state.session.reset()
+    elif prev_cid or cur_sess_cid or (isinstance(msg.get("userTurns"), int) and msg["userTurns"] == 0 and not state.turn_lock.locked()):
         state.session.reset()
     if msg.get("activeModel") is not None:
         conn.active_model = str(msg.get("activeModel") or "")
@@ -163,7 +223,9 @@ def _apply_hello_update(state: Any, conn: ExtensionConnection, msg: dict) -> Non
         conn.available_thinking_levels = [str(x) for x in msg["availableThinkingLevels"]]
     if isinstance(msg.get("aaStats"), dict):
         conn.aa_stats = msg["aaStats"]
-    if conn.url and hasattr(state, "restore_session_metrics_for_conv"):
+    if conn.url and hasattr(state, "bind_session_conversation"):
+        state.bind_session_conversation(conn.url, profile_id=conn.profile_id, restore=True)
+    elif conn.url and hasattr(state, "restore_session_metrics_for_conv"):
         state.restore_session_metrics_for_conv(conn.profile_id, conn.url)
     ctx_stats = msg.get("contextStats")
     if isinstance(ctx_stats, dict) and int(ctx_stats.get("turns") or 0) > 0:

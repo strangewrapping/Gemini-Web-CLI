@@ -182,6 +182,7 @@ async def execute_web_turn(
                     yield {"kind": "delta", "text": ev["delta"]}
             elif ev_type == "OUTPUT_IMAGES":
                 auto_open = bool(media_cfg.get("auto_open_image", False))
+                media_items: List[Dict[str, Any]] = []
                 for img in ev.get("images") or []:
                     b64 = img.get("dataBase64")
                     if not b64:
@@ -193,6 +194,40 @@ async def execute_web_turn(
                     if auto_open and callable(open_local_fn):
                         open_local_fn(Path(rec["path"]))
                     await state.broadcast_companion({"type": "MEDIA_ADDED", "item": rec})
+                    ev_item: Dict[str, Any] = {
+                        "path": str(rec.get("path") or ""),
+                        "filename": str(rec.get("filename") or ""),
+                        "file_url": str(rec.get("file_url") or ""),
+                        "mime_type": str(rec.get("mime_type") or "image/png"),
+                        "size_bytes": int(rec.get("size_bytes") or 0),
+                        "alt": str(rec.get("alt") or "Generated Image"),
+                        "width": int(img.get("width") or 0),
+                        "height": int(img.get("height") or 0),
+                    }
+                    if isinstance(img.get("previewRgb"), dict):
+                        ev_item["preview_rgb"] = img["previewRgb"]
+                    media_items.append(ev_item)
+                if media_items:
+                    yield {"kind": "media_output", "event": {"type": "MEDIA_OUTPUT", "items": media_items}}
+            elif ev_type == "OUTPUT_FILES":
+                file_items: List[Dict[str, Any]] = []
+                for f in ev.get("files") or []:
+                    if not isinstance(f, dict) or not str(f.get("url") or "").strip():
+                        continue
+                    file_items.append(
+                        {
+                            "file_id": str(f.get("fileId") or ""),
+                            "filename": str(f.get("filename") or f.get("label") or "attachment"),
+                            "ext": str(f.get("ext") or ""),
+                            "mime_type": str(f.get("mimeType") or "application/octet-stream"),
+                            "url": str(f.get("url") or ""),
+                            "size_text": str(f.get("sizeText") or ""),
+                            "source_type": str(f.get("sourceType") or "url"),
+                            "label": str(f.get("label") or f.get("filename") or "attachment"),
+                        }
+                    )
+                if file_items:
+                    yield {"kind": "file_output", "event": {"type": "FILE_OUTPUT", "items": file_items}}
             elif ev_type == "TURN_ERROR":
                 code = ev.get("code") or "turn_error"
                 err_msg = ev.get("error") or "Unknown Gemini Web error"
@@ -216,6 +251,11 @@ async def execute_web_turn(
                     yield {"kind": "delta", "text": "\n".join(img_lines) + "\n"}
 
                 out_tokens = estimate_tokens(final_text)
+                raw_turn_url = str(ev.get("url") or "").strip()
+                if raw_turn_url:
+                    ext.url = raw_turn_url
+                    if count_in_session and hasattr(state, "bind_session_conversation"):
+                        state.bind_session_conversation(raw_turn_url, profile_id=ext.profile_id, restore=True)
                 if count_in_session:
                     state.session.turn_count += 1
                     state.session.tool_card_count += tool_cards
@@ -229,9 +269,6 @@ async def execute_web_turn(
                     )
 
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
-                raw_turn_url = str(ev.get("url") or "").strip()
-                if raw_turn_url:
-                    ext.url = raw_turn_url
                 raw_tab = ev.get("tabId")
                 yield {
                     "kind": "done",
