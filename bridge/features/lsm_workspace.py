@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import time
 from os.path import expanduser
 from pathlib import Path
@@ -43,18 +44,35 @@ def print_workspace(cwd: Path, console: Console) -> None:
 
 
 def _run_ps1_quiet(args: List[str], timeout_s: int = 60) -> subprocess.CompletedProcess[str]:
-    """Run a PowerShell helper with captured stdio so it never corrupts the full-screen TUI."""
+    """Run a PowerShell helper with file-backed stdio so grandchild daemons never deadlock pipe EOF or corrupt TUI."""
+    out_fd, out_path = tempfile.mkstemp(prefix="gwb_ps_out_", suffix=".log")
+    err_fd, err_path = tempfile.mkstemp(prefix="gwb_ps_err_", suffix=".log")
     kwargs: dict[str, Any] = {
-        "capture_output": True,
         "stdin": subprocess.DEVNULL,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "timeout": timeout_s,
+        "close_fds": True,
     }
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return subprocess.run(args, **kwargs)
+    try:
+        with os.fdopen(out_fd, "wb") as out_f, os.fdopen(err_fd, "wb") as err_f:
+            proc = subprocess.Popen(args, stdout=out_f, stderr=err_f, **kwargs)
+            try:
+                rc = proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                raise
+        stdout_txt = Path(out_path).read_text(encoding="utf-8", errors="replace") if Path(out_path).exists() else ""
+        stderr_txt = Path(err_path).read_text(encoding="utf-8", errors="replace") if Path(err_path).exists() else ""
+        return subprocess.CompletedProcess(args=args, returncode=rc, stdout=stdout_txt, stderr=stderr_txt)
+    finally:
+        for tmp_p in (out_path, err_path):
+            try:
+                Path(tmp_p).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _safe_error_tail(proc: subprocess.CompletedProcess[str], max_lines: int = 4) -> str:
@@ -126,6 +144,7 @@ def handle_lsm_command(
                     str(start_ps1),
                     "-Root",
                     str(cwd),
+                    "-Compact",
                 ],
                 timeout_s=60,
             )

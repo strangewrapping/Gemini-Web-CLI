@@ -182,11 +182,37 @@ def get_last_session(state: Any, profile_id: Optional[str] = None) -> Optional[D
     return None
 
 
+def bind_session_conversation(
+    state: Any,
+    url_or_conv_id: str,
+    *,
+    profile_id: Optional[str] = None,
+    restore: bool = True,
+) -> bool:
+    """Ensure state.session strictly tracks url_or_conv_id; reset whenever switching away from another conv."""
+    new_cid = _extract_cid_loose(url_or_conv_id)
+    cur_cid = str(getattr(state.session, "conv_id", "") or "").strip()
+    if not new_cid:
+        if cur_cid:
+            state.session.reset()
+        return False
+    if cur_cid and cur_cid != new_cid:
+        state.session.reset()
+    state.session.conv_id = new_cid
+    if restore:
+        return restore_session_metrics_for_conv(state, profile_id, new_cid)
+    return False
+
+
 def restore_session_metrics_for_conv(state: Any, profile_id: Optional[str], url_or_conv_id: str) -> bool:
     """Restore persisted token/turn/tool-card counters for a conversation (guards against DOM virtualization)."""
     cid = _extract_cid_loose(url_or_conv_id)
     if not cid:
         return False
+    cur_cid = str(getattr(state.session, "conv_id", "") or "").strip()
+    if cur_cid and cur_cid != cid:
+        state.session.reset()
+    state.session.conv_id = cid
     pid = (profile_id or state.active_profile_id() or "default").strip()
     _, data = _load_last_session_doc(state)
     cm_map = data.get("_conv_metrics") if isinstance(data.get("_conv_metrics"), dict) else {}

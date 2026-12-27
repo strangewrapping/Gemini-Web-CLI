@@ -247,3 +247,34 @@ def test_mcp_401_access_log_sets_auth_expired_and_skips_futile_retry(tmp_path, m
         isinstance(c.get("bridgeEvent"), dict) and c["bridgeEvent"].get("stage") == "mcp_auth_expired"
         for c in chunks
     )
+
+
+def test_mcp_smart_rewakes_on_new_conversation_and_detects_unmounted_reply(tmp_path, monkeypatch):
+    assert mcp_health.is_mcp_disconnect_reply(
+        "1. @Local Shell Mcp 连接状态\n目前还是没有连上。本轮给到的工具列表里依然没有挂载任何 Local Shell Mcp 工具。", 0
+    ) is True
+
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    cur_pid = os.getpid()
+    _write_session(tmp_path, pid=cur_pid)
+    monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
+
+    sess_box = SimpleNamespace(conv_id="conv_old_111")
+    dummy = SimpleNamespace(
+        config={"permission_mode": "ask", "mcp_prefix": {"mode": "smart", "smart_idle_ttl_s": 3600}},
+        resolve_prefix_settings=lambda: dummy.config["mcp_prefix"],
+        session=sess_box,
+    )
+
+    mcp_health.mark_mcp_warm(dummy, pid=cur_pid, conv_id="conv_old_111")
+    assert mcp_health.get_mcp_link_status(dummy)["state"] == "warm"
+
+    # Switching to blank /app new chat (conv_id == "") or another conversation must require a fresh wake chip.
+    sess_box.conv_id = ""
+    st_blank = mcp_health.get_mcp_link_status(dummy)
+    assert st_blank["state"] == "cold" and st_blank["reason"] == "new_conversation"
+    assert mcp_health.should_auto_attach_mcp(dummy) == (True, "new_conversation")
+
+    sess_box.conv_id = "conv_new_222"
+    st_new = mcp_health.get_mcp_link_status(dummy)
+    assert st_new["state"] == "cold" and st_new["reason"] == "new_conversation"

@@ -21,6 +21,7 @@ from bridge.media_store import MediaStore
 
 from .config_helpers import _extract_conv_id, _sanitize_title_text, load_config, load_or_create_token
 from .session_store import (
+    bind_session_conversation as _bind_session_conversation_impl,
     clear_pending_handoff as _clear_pending_handoff_impl,
     get_last_session as _get_last_session_impl,
     load_pending_handoff as _load_pending_handoff_impl,
@@ -63,6 +64,7 @@ class ExtensionConnection:
 
 @dataclass
 class SessionMetrics:
+    conv_id: str = ""
     turn_count: int = 0
     tool_card_count: int = 0
     est_input_tokens: int = 0
@@ -77,6 +79,7 @@ class SessionMetrics:
         return self.est_input_tokens + self.est_output_tokens + self.tool_card_count * tokens_per_tool
 
     def reset(self) -> None:
+        self.conv_id = ""
         self.turn_count = 0
         self.tool_card_count = 0
         self.est_input_tokens = 0
@@ -159,6 +162,11 @@ class BridgeState:
 
     def get_last_session(self, profile_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         return _get_last_session_impl(self, profile_id)
+
+    def bind_session_conversation(
+        self, url_or_conv_id: str, *, profile_id: Optional[str] = None, restore: bool = True
+    ) -> bool:
+        return _bind_session_conversation_impl(self, url_or_conv_id, profile_id=profile_id, restore=restore)
 
     def restore_session_metrics_for_conv(self, profile_id: Optional[str], url_or_conv_id: str) -> bool:
         return _restore_session_metrics_impl(self, profile_id, url_or_conv_id)

@@ -126,3 +126,37 @@ def test_persisted_context_metrics_survive_restart_and_virtualized_dom(monkeypat
     assert srv.state.restore_session_metrics_for_conv("default", "https://gemini.google.com/app/newchat999999") is False
     assert srv.state.session.turn_count == 0
     assert srv.state.session.total_est_tokens(2000) == 0
+
+
+def test_new_chat_never_inherits_previous_conversation_load(monkeypatch, tmp_path):
+    from bridge import server as srv
+    from bridge.srv.state import ExtensionConnection
+    from bridge.srv.ws_extension import _apply_hello_update
+
+    monkeypatch.setattr(srv, "LAST_SESSION_PATH", tmp_path / "last_session.json")
+    srv.state.session.reset()
+
+    old_url = "https://gemini.google.com/app/oldheavy111111"
+    new_url = "https://gemini.google.com/app/brandnew222222"
+    srv.state.record_last_session(
+        "default", old_url, "Old Heavy Chat",
+        turns=104, ctx_pct=100, est_in=90000, est_out=110000, tool_cards=32,
+    )
+    conn = ExtensionConnection(ws=SimpleNamespace(), client_id="ext_ctx", profile_id="default", url=old_url)
+    _apply_hello_update(srv.state, conn, {"url": old_url, "userTurns": 40})
+    assert srv.state.session.conv_id == "oldheavy111111"
+    assert srv.state.session.turn_count == 104
+
+    # 1) Navigating to blank /app new chat MUST reset stale 104-turn metrics immediately.
+    _apply_hello_update(srv.state, conn, {"url": "https://gemini.google.com/app", "userTurns": 0})
+    assert srv.state.session.conv_id == ""
+    assert srv.state.session.turn_count == 0
+    assert srv.state.session.total_est_tokens(2000) == 0
+
+    # 2) Even if HELLO to /app was skipped and TURN_DONE / bind jumps directly from old -> new conv_id, it resets.
+    srv.state.bind_session_conversation(old_url, profile_id="default", restore=True)
+    assert srv.state.session.turn_count == 104
+    srv.state.bind_session_conversation(new_url, profile_id="default", restore=True)
+    assert srv.state.session.conv_id == "brandnew222222"
+    assert srv.state.session.turn_count == 0
+    assert srv.state.session.total_est_tokens(2000) == 0

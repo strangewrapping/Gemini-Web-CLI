@@ -60,7 +60,9 @@ def _sync_session_from_extracted(state: Any, ext_tr: Dict[str, Any], ctx_stats: 
         est_in = max(est_in, turns * 300)
         est_out = max(est_out, turns * 650)
     conv_ref = str(ext_tr.get("url") or ext_tr.get("conversationId") or "").strip()
-    if conv_ref and hasattr(state, "restore_session_metrics_for_conv"):
+    if conv_ref and hasattr(state, "bind_session_conversation"):
+        state.bind_session_conversation(conv_ref, profile_id=state.active_profile_id(), restore=True)
+    elif conv_ref and hasattr(state, "restore_session_metrics_for_conv"):
         state.restore_session_metrics_for_conv(state.active_profile_id(), conv_ref)
     if turns > 0:
         state.session.turn_count = max(state.session.turn_count, turns)

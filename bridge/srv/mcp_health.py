@@ -11,13 +11,15 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from .config_helpers import _extract_conv_id
+
 DEFAULT_IDLE_TTL_S = 3600.0  # 60 minutes (paired with LSM 4h idle timeout)
 _HEALTH_CACHE_TTL_S = 4.0
 
 _DISCONNECT_REPLY_RE = re.compile(
     r"(?:local\s*shell\s*mcp|mcp\s*(?:会话|连接|服务|session))"
-    r"[\s\S]{0,160}"
-    r"(?:断开|断连|终止|401|unauthorized|未就绪|未连接|已失效|过期|不可用|disconnected|terminated|expired|session\s*(?:closed|not\s*found))",
+    r"[\s\S]{0,180}"
+    r"(?:断开|断连|终止|401|unauthorized|未就绪|未连接|没有连上|没连上|未连上|未挂载|没有挂载|工具列表.{0,12}没有|已失效|过期|不可用|disconnected|terminated|expired|session\s*(?:closed|not\s*found))",
     re.IGNORECASE,
 )
 _AUTH_ERROR_REPLY_RE = re.compile(
@@ -43,6 +45,7 @@ def _tracker(state: Any) -> Dict[str, Any]:
     if not isinstance(tr, dict):
         tr = {
             "warm_pid": 0,
+            "warm_conv_id": "",
             "last_warm_ts": 0.0,
             "last_disconnect_ts": 0.0,
             "last_disconnect_reason": "",
@@ -55,6 +58,22 @@ def _tracker(state: Any) -> Dict[str, Any]:
         }
         setattr(state, "_mcp_tracker", tr)
     return tr
+
+
+def _current_conv_id(state: Any) -> str:
+    sess = getattr(state, "session", None)
+    cid = str(getattr(sess, "conv_id", "") or "").strip() if sess is not None else ""
+    if cid:
+        return cid
+    get_ext = getattr(state, "get_active_extension", None)
+    if callable(get_ext):
+        try:
+            ext = get_ext()
+            if ext is not None and getattr(ext, "url", ""):
+                return _extract_conv_id(str(ext.url))
+        except Exception:
+            pass
+    return ""
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -157,7 +176,7 @@ def _refresh_from_lsm_access_log(root: Path, tr: Dict[str, Any]) -> None:
         tr["auth_failed_ts"] = 0.0
 
 
-def mark_mcp_warm(state: Any, pid: Optional[int] = None) -> None:
+def mark_mcp_warm(state: Any, pid: Optional[int] = None, conv_id: Optional[str] = None) -> None:
     tr = _tracker(state)
     resolved_pid = pid
     if resolved_pid is None:
@@ -170,6 +189,11 @@ def mark_mcp_warm(state: Any, pid: Optional[int] = None) -> None:
                 except Exception:
                     resolved_pid = 0
     tr["warm_pid"] = int(resolved_pid or tr.get("warm_pid") or 0)
+    resolved_cid = _extract_conv_id(conv_id) or (conv_id.strip() if isinstance(conv_id, str) and "/" not in conv_id else "")
+    if not resolved_cid:
+        resolved_cid = _current_conv_id(state)
+    if resolved_cid:
+        tr["warm_conv_id"] = resolved_cid
     tr["last_warm_ts"] = time.monotonic()
     tr["last_disconnect_ts"] = 0.0
     tr["last_disconnect_reason"] = ""
@@ -278,6 +302,11 @@ def get_mcp_link_status(state: Any, *, probe_http: bool = True, force_probe: boo
         return base_out
     if last_warm <= 0.0:
         base_out.update({"state": "cold", "reason": "session_cold"})
+        return base_out
+    warm_cid = str(tr.get("warm_conv_id") or "").strip()
+    cur_cid = _current_conv_id(state)
+    if warm_cid and cur_cid != warm_cid:
+        base_out.update({"state": "cold", "reason": "new_conversation"})
         return base_out
 
     idle_s = max(0, int(now - last_warm))
