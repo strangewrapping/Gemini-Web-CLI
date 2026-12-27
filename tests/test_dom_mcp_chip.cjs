@@ -385,10 +385,57 @@ async function testSandboxCodeWithoutActionBarWaitsAndLightboxAutoCloses(source)
   assert.ok(done.finalText.includes('最终结论已完成'));
 }
 
+function testAutoExpandThoughtsNeverClicksMenuOrImageButtons(source) {
+  let menuClicked = false;
+  let imageClicked = false;
+  let thoughtClicked = false;
+
+  const menuBtn = makeElement('button');
+  menuBtn.className = 'mat-mdc-menu-trigger';
+  menuBtn.attrs['aria-expanded'] = 'false';
+  menuBtn.attrs['aria-haspopup'] = 'menu';
+  menuBtn.attrs['aria-label'] = '更多选项';
+  menuBtn.click = () => { menuClicked = true; };
+
+  const imgBtn = makeElement('button');
+  imgBtn.attrs['aria-expanded'] = 'false';
+  imgBtn.closest = (sel) => (sel.includes('message-content') ? {} : null);
+  imgBtn.click = () => { imageClicked = true; };
+
+  const thoughtBtn = makeElement('button');
+  thoughtBtn.className = 'thoughts-header-button';
+  thoughtBtn.attrs['aria-expanded'] = 'false';
+  thoughtBtn.textContent = '显示思考过程';
+  thoughtBtn.click = () => { thoughtClicked = true; };
+
+  const resp = makeElement('model-response');
+  resp.querySelectorAll = (sel) => {
+    assert.equal(sel.includes('[class*="thought"]'), false, 'must NOT use broad [class*="thought"] wildcard');
+    return [menuBtn, imgBtn, thoughtBtn];
+  };
+
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage() { return Promise.resolve(); } } },
+    window: { getComputedStyle: (el) => el.style },
+    document: { body: makeElement('body'), querySelectorAll: () => [], querySelector: () => null },
+    location: { href: 'https://gemini.google.com/app/94659e0631378bfd', pathname: '/app/94659e0631378bfd' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    setTimeout, clearTimeout, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  context.__GWB_DOM__.autoExpandThoughtsIfCollapsed(resp, new WeakSet());
+  assert.equal(menuClicked, false, 'must NEVER click mat-menu-trigger / table export popup menu');
+  assert.equal(imageClicked, false, 'must NEVER click buttons inside message-content / image containers');
+  assert.equal(thoughtClicked, true, 'must still click genuine thought-toggle button');
+}
+
 module.exports = {
   testMcpChipColdLoadRetryAndHiddenWindow,
   testEstimateDomContextDeduplicatesNestedUserQueries,
   testAsyncAtomicPasteDoesNotDoubleInsert,
   testHiddenWindowMultiImageAttachDetection,
   testSandboxCodeWithoutActionBarWaitsAndLightboxAutoCloses,
+  testAutoExpandThoughtsNeverClicksMenuOrImageButtons,
 };

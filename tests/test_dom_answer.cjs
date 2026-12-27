@@ -21,6 +21,7 @@ const {
   testAsyncAtomicPasteDoesNotDoubleInsert,
   testHiddenWindowMultiImageAttachDetection,
   testSandboxCodeWithoutActionBarWaitsAndLightboxAutoCloses,
+  testAutoExpandThoughtsNeverClicksMenuOrImageButtons,
 } = require('./test_dom_mcp_chip.cjs');
 
 const source = loadBridgeDomSource();
@@ -423,6 +424,7 @@ async function testModeSwitchAndRollbackFailFast() {
   await testAsyncAtomicPasteDoesNotDoubleInsert(source);
   await testHiddenWindowMultiImageAttachDetection(source);
   await testSandboxCodeWithoutActionBarWaitsAndLightboxAutoCloses(source);
+  testAutoExpandThoughtsNeverClicksMenuOrImageButtons(source);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
