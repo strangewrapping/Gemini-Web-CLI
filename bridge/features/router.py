@@ -40,7 +40,6 @@ from .memory import (
 )
 from .plan_mode import PlanState
 from .router_workflows import handle_goal_command, handle_plan_command
-from .updater import APP_VERSION, check_for_updates, run_safe_update
 
 SendTurnCallback = Callable[[str], Tuple[int, str]]
 FetchStateCallback = Callable[[], Optional[Dict[str, Any]]]
@@ -235,10 +234,6 @@ class FeatureRouter:
             self._handle_reload_extension(console, client, base_url)
             return True, None
 
-        if cmd == "/update":
-            self._handle_update(arg, console, client, base_url, fetch_state)
-            return True, None
-
         # Check user-defined custom slash commands
         self.reload_custom_commands()
         if cmd in self.custom_commands:
@@ -327,53 +322,6 @@ class FeatureRouter:
         except Exception as exc:
             console.print(t("feat.router.reload_exc", exc=exc))
             return False
-
-    def _handle_update(
-        self,
-        arg: str,
-        console: Console,
-        client: Optional[httpx.Client],
-        base_url: str,
-        fetch_state: FetchStateCallback,
-    ) -> None:
-        tokens = set(arg.lower().split()) if arg else set()
-        st = fetch_state() or {}
-        cfg = st.get("config") if isinstance(st.get("config"), dict) else None
-        lang = get_language(cfg)
-
-        if "--check" in tokens or "check" in tokens:
-            console.print(t("feat.router.upd_checking", lang=lang, version=APP_VERSION))
-            res = check_for_updates(self.project_root, current_version=APP_VERSION, config=cfg, force=True)
-            if res.disabled:
-                console.print(t("feat.router.upd_disabled", lang=lang))
-                return
-            if res.error:
-                console.print(t("feat.router.upd_err", lang=lang, err=res.error))
-                return
-            if res.has_update and res.latest_version:
-                console.print(
-                    t(
-                        "feat.router.upd_available",
-                        lang=lang,
-                        latest=res.latest_version,
-                        current=APP_VERSION,
-                        url=res.release_url,
-                    )
-                )
-            else:
-                ver_label = f"v{res.latest_version}" if res.latest_version else f"v{APP_VERSION}"
-                console.print(t("feat.router.upd_latest", lang=lang, current=APP_VERSION, remote=ver_label))
-            return
-
-        console.print(t("feat.router.upd_pulling", lang=lang))
-        out = run_safe_update(self.project_root)
-        if not out.ok:
-            console.print(f"[#eab308]{out.message}[/]")
-            return
-        style = "#22c55e" if out.updated else "#94a3b8"
-        console.print(f"[{style}]{out.message}[/]")
-        if out.updated and out.extension_changed and client is not None and base_url:
-            self._handle_reload_extension(console, client, base_url)
 
     def _handle_plan(
         self,

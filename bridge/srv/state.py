@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import WebSocket
 
-from bridge.features.updater import APP_VERSION as BRIDGE_VERSION, MIN_EXTENSION_VERSION, is_extension_outdated, read_cached_update_status
+from bridge.features.updater import APP_VERSION as BRIDGE_VERSION, MIN_EXTENSION_VERSION, is_extension_outdated
 from bridge.media_store import MediaStore
 
 from .config_helpers import _extract_conv_id, _sanitize_title_text, load_config, load_or_create_token
@@ -279,8 +279,6 @@ class BridgeState:
         elif self.session.turn_count >= soft_turns or est_total >= soft_tok:
             level = "soft"
 
-        root = _srv_path("PROJECT_ROOT", self._default_root)
-        cached_update = read_cached_update_status(root, current_version=BRIDGE_VERSION, config=self.config)
         return {
             "ok": True,
             "pid": os.getpid(),
@@ -291,7 +289,6 @@ class BridgeState:
             },
             "min_extension_version": MIN_EXTENSION_VERSION,
             "extension_outdated": bool(ext and is_extension_outdated(ext.version, MIN_EXTENSION_VERSION)),
-            "update": cached_update.to_dict() if cached_update else None,
             "uptime_s": int(time.time() - self.started_at),
             "browser_hidden": self.browser_hidden,
             "active_profile": self.active_profile_id(),

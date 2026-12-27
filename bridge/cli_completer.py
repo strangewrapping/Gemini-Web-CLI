@@ -51,7 +51,7 @@ _THINK_SUBS: list[Tuple[str, str]] = [
 ]
 _PERM_SUBS: list[Tuple[str, str]] = [
     ("readonly", "[只读] 禁自动附带 MCP，禁自动放行"),
-    ("ask", "[询问] 需终端按 y/a/n 或网页确认"),
+    ("ask", "[询问] 终端三选项交互确认（↑/↓+Enter）或网页确认"),
     ("auto", "[自动] 开启 Always Allow 全自动执行"),
 ]
 _MCP_LSM_SUBS: list[Tuple[str, str]] = [

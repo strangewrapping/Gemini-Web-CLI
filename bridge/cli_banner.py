@@ -16,7 +16,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from bridge.features import APP_VERSION, MIN_EXTENSION_VERSION, is_extension_outdated, read_cached_update_status
+from bridge.features import APP_VERSION, MIN_EXTENSION_VERSION, is_extension_outdated
 from bridge.i18n import get_language, t
 
 from .cli_completer import get_slash_commands
@@ -216,9 +216,6 @@ def print_banner(console: Console, base_url: str, st: Optional[Dict[str, Any]], 
         console.print(Text.assemble(("  命令  ", pal["muted"]), ("/", f"bold {pal['text']}"), (" 菜单  ", pal["muted"]), ("/compact", f"bold {pal['text']}"), (" 压缩  ", pal["muted"]), ("/context", f"bold {pal['text']}"), (" 内存  ", pal["muted"]), ("/mcp", f"bold {pal['text']}"), (" 工具  ", pal["muted"]), ("/ui", f"bold {pal['text']}"), (" 小窗  ", pal["muted"]), ("/theme", f"bold {pal['text']}"), (" 明暗  ", pal["muted"]), ("/clear", f"bold {pal['text']}"), (" 新对话", pal["muted"])))
         console.print(Text.assemble(("  操作  ", pal["muted"]), ("Shift+Tab", f"bold {pal['text']}"), (" 切权限  ", pal["muted"]), ("双击Esc", f"bold {pal['text']}"), (" 打断  ", pal["muted"]), ("Ctrl+V/右键", f"bold {pal['text']}"), (" 贴图/文件/粘贴  ", pal["muted"]), ("拖选+Ctrl+C", f"bold {pal['text']}"), (" 复制", pal["muted"])))
 
-    cached_upd = read_cached_update_status(root, current_version=APP_VERSION, config=cfg)
-    if cached_upd and cached_upd.has_update and cached_upd.latest_version:
-        console.print(t("cli.banner.update_available", latest=cached_upd.latest_version, current=APP_VERSION))
     if (st or {}).get("extension_connected") and is_extension_outdated(ext.get("version"), MIN_EXTENSION_VERSION):
         console.print(t("cli.banner.ext_outdated", ext_version=ext.get("version"), min_version=MIN_EXTENSION_VERSION))
     console.print()
@@ -233,8 +230,8 @@ def print_help(console: Console) -> None:
         (t("cli.help.step4_prefix"), "#cbd5e1"),
         ("Ctrl+T", "bold #facc15"), (t("cli.help.sc_trace"), "#94a3b8"),
         ("F2 / Ctrl+O", "bold #facc15"), (t("cli.help.sc_hide"), "#94a3b8"),
-        ("Ctrl+C", "bold #facc15"), (t("cli.help.sc_abort"), "#94a3b8"),
-        ("Shift+Enter / Ctrl+J / Alt+Enter", "bold #facc15"), (t("cli.help.sc_newline"), "#94a3b8"),
+        ("双击 Esc", "bold #facc15"), (t("cli.help.sc_abort"), "#94a3b8"),
+        ("Shift+Enter / Alt+Enter / Ctrl+J", "bold #facc15"), (t("cli.help.sc_newline"), "#94a3b8"),
     )
     console.print(Panel(quick_tips, title=t("cli.help.panel_title"), border_style="#334155", padding=(0, 1)))
 

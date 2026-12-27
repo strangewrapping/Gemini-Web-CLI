@@ -20,7 +20,6 @@ MESSAGES: Dict[str, str] = {
     "cmd.memory": "查看或开关当前目录 GEMINI.md/AGENTS.md 自动注入 (/memory [on|off])",
     "cmd.commands": "列出当前加载的自定义斜杠命令 (.gemini-bridge/commands/*.md)",
     "cmd.reload": "一键热重载浏览器扩展 (无需打开 chrome://extensions)",
-    "cmd.update": "检查并安全升级至最新版，保留登录态与配置 (/update [--check])",
     "cmd.history": "列出或切换历史会话 (同 /resume)",
     "cmd.browser": "显示、隐藏或误关后重启后台 Gemini 网页窗口 (/browser [show|hide|start])",
     "cmd.ui": "唤起伴生小窗控制面板 (账号/额度/媒体/网页显隐)",
@@ -48,7 +47,6 @@ MESSAGES: Dict[str, str] = {
     "cmd.exit": "退出 CLI 并自动关闭桥接与后台浏览器进程",
     # CLI Banner & Hints
     "cli.banner.hints": "输入 / 菜单  ·  ? 新手提示  ·  Ctrl+T 轨迹  ·  F2/Ctrl+O 隐藏  ·  Enter 发送",
-    "cli.banner.update_available": "  [bold #22c55e]✦ 发现新版本 v{latest}[/] [#94a3b8]（当前 v{current}）· 输入 [/][bold #60a5fa]/update[/][#94a3b8] 安全升级[/]",
     "cli.banner.ext_outdated": "  [bold #eab308]⚠ 浏览器扩展版本 ({ext_version}) 低于要求 (v{min_version})[/][#94a3b8] · 输入 [/][bold #60a5fa]/reload[/][#94a3b8] 一键热重载扩展（或在 chrome://extensions 点刷新）[/]",
     # CLI Help
     "cli.help.quick_start_header": "新手 4 步速览\n",
@@ -98,14 +96,14 @@ MESSAGES: Dict[str, str] = {
     "cli.trace.overlay_nav": "  [←/→ 切换轮次 {pos}/{total}]",
     "cli.trace.overlay_title": "思考轨迹 · 第 {turn_no} 轮",
     "cli.trace.overlay_footer": "←/→ 切换其他问题的思考轨迹  ·  按 Ctrl+T / Esc / Enter / q 返回原视角...",
-    "cli.trace.mode_collapsed_f2": "[#94a3b8]思考轨迹模式：agy 单行折叠滚动 (F2 切换)[/]",
+    "cli.trace.mode_collapsed_f2": "[#94a3b8]思考轨迹模式：单行折叠滚动 (F2 切换)[/]",
     "cli.trace.mode_hidden_f2": "[#94a3b8]思考轨迹模式：已隐藏，仅输出正文 (F2 切换)[/]",
     "cli.trace.mode_expanded_f2": "[#60a5fa]思考轨迹模式：默认全部展开 (F2 切换)[/]",
-    "cli.trace.mode_collapsed_ctrlo": "[#94a3b8]思考轨迹模式：agy 单行折叠滚动 (Ctrl+O 切换)[/]",
+    "cli.trace.mode_collapsed_ctrlo": "[#94a3b8]思考轨迹模式：单行折叠滚动 (Ctrl+O 切换)[/]",
     "cli.trace.mode_hidden_ctrlo": "[#94a3b8]思考轨迹模式：已隐藏，仅输出正文 (Ctrl+O 切换)[/]",
     "cli.trace.mode_expanded_ctrlo": "[#60a5fa]思考轨迹模式：默认全部展开 (Ctrl+O 切换)[/]",
     "cli.trace.switched_on": "[#60a5fa]思考轨迹已切换为：默认全部展开[/]",
-    "cli.trace.switched_off": "[#94a3b8]思考轨迹已切换为：agy 折叠单行滚动（按 Ctrl+T 或 /trace 展开）[/]",
+    "cli.trace.switched_off": "[#94a3b8]思考轨迹已切换为：折叠单行滚动（按 Ctrl+T 或 /trace 展开）[/]",
     "cli.trace.switched_hide": "[#94a3b8]已关闭思考轨迹显示（仅输出正文；随时可按 Ctrl+O 或 /trace off 恢复）[/]",
     "cli.stream.aborted": "\n[#eab308][已强行打断本轮生成][/]",
     # CLI Companion UI, Browser Window, Exit, /lang

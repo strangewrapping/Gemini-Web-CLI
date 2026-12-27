@@ -60,32 +60,6 @@ ZH_FEATURE_MESSAGES: Dict[str, str] = {
     "feat.goal.cooldown_ctrl_c_reason": "用户在轮间冷却期间按 Ctrl+C 暂停。",
     "feat.goal.max_turns_reason": "已达到最大轮数上限 ({max_turns} 轮)，任务自动暂停。",
     "feat.goal.max_turns_log": "[bold #eab308]{reason}[/] 如需继续可调高轮数或运行 `/goal resume {goal_id}`。",
-    # Features: Updater
-    "feat.updater.not_git": (
-        "当前目录不是 Git 仓库，无法自动拉取更新。请前往 {url} 下载最新版，"
-        "覆盖代码时保留 profiles/、config.json 与 secrets.json 即可。"
-    ),
-    "feat.updater.git_status_err": "检查 Git 状态失败: {err}",
-    "feat.updater.dirty_tree": (
-        "检测到本地已修改的受追踪文件，为防止覆盖你的改动已中止升级。\n"
-        "请先执行 `git stash` 暂存本地改动后再运行 `/update`。"
-    ),
-    "feat.updater.rev_parse_err": "无法读取当前 Git 版本: {err}",
-    "feat.updater.fetch_err": "拉取远端更新失败: {err}",
-    "feat.updater.pull_err": (
-        "快速前进合并 (git pull --ff-only) 失败: {err}\n"
-        "你的本地分支可能与远端分叉，请手动合并后再试。"
-    ),
-    "feat.updater.up_to_date": "当前已是最新版本 ({commit})，无需更新。",
-    "feat.updater.pip_err": (
-        "代码已更新至 {commit}，但依赖安装失败: {err}\n"
-        "请手动执行 `pip install -r requirements.txt`。"
-    ),
-    "feat.updater.done_header": "升级完成！{old} -> {new}（共更新 {count} 个文件）",
-    "feat.updater.done_preserved": "已完整保留你的 profiles/、config.json、secrets.json、goals/ 与 handoffs/。",
-    "feat.updater.done_deps": "已自动同步更新 Python 依赖 (requirements.txt)。",
-    "feat.updater.done_ext": "注意：本次更新包含浏览器扩展 (extension/) 改动，输入 /reload 即可在 CLI 内一键热重载（或在 chrome://extensions / edge://extensions 点刷新）。",
-    "feat.updater.done_restart": "请输入 /exit 退出并重新启动 CLI 以加载新版本。",
     # Features: Router
     "feat.router.custom_prefix": "[自定义] {desc}",
     "feat.router.ctx_attached": "[#64748b]已附加本地上下文: {tags}[/]",
@@ -116,16 +90,6 @@ ZH_FEATURE_MESSAGES: Dict[str, str] = {
     "feat.router.reload_sent": "已发送重载指令，等待扩展重新连接。",
     "feat.router.reload_http_err": "扩展热重载失败 (HTTP {code})",
     "feat.router.reload_exc": "[#eab308]扩展热重载失败: {exc}（可手动在 chrome://extensions 点击刷新）[/]",
-    "feat.router.upd_checking": "[#60a5fa]正在检查 GitHub 最新版本（当前 v{version}）...[/]",
-    "feat.router.upd_disabled": "[#94a3b8]版本检查已关闭（config.json 中 check_updates=false 或设置了 GWB_NO_UPDATE_CHECK=1）。[/]",
-    "feat.router.upd_err": "[#eab308]无法连接 GitHub Releases 检查更新: {err}[/]",
-    "feat.router.upd_available": (
-        "[bold #22c55e]✦ 发现新版本 v{latest}[/] [#94a3b8]（当前 v{current}）[/]\n"
-        "[#94a3b8]更新日志: {url}[/]\n"
-        "[#60a5fa]输入 /update 即可安全拉取更新（100% 保留 profiles/、config.json 与 secrets.json）。[/]"
-    ),
-    "feat.router.upd_latest": "[#22c55e]当前已是最新版本 (v{current} / 远端 {remote})。[/]",
-    "feat.router.upd_pulling": "[#60a5fa]正在安全拉取最新版本 (git pull --ff-only origin main)...[/]",
     "feat.router.plan_inactive": "[#94a3b8]当前未处于规划模式。用法: `/plan <任务描述>`（只读出方案，不改文件）[/]",
     "feat.router.plan_status_body": (
         "目标: {objective}\n"

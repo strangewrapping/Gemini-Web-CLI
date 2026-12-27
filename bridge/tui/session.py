@@ -12,7 +12,7 @@ from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
 from rich.console import Console
 
-from bridge.features import FeatureRouter, start_background_update_check
+from bridge.features import FeatureRouter
 from bridge.i18n import get_language, set_language
 
 from .clipboard import PasteManager, clipboard_set
@@ -39,7 +39,6 @@ class TuiSession:
             init_theme = str(((cfg.get("ui") or {}) if isinstance(cfg.get("ui"), dict) else {}).get("theme") or "dark").lower()
             cli_mod.set_ui_theme(init_theme)
         cli_mod.apply_terminal_osc_theme()
-        start_background_update_check(cli_mod.PROJECT_ROOT, current_version=cli_mod.CLI_VERSION, config=cfg)
 
         self.turn_history: List[Dict[str, Any]] = []
         self.answer_history: List[Dict[str, str]] = []
