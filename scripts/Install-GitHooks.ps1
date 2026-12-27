@@ -18,8 +18,8 @@ try {
         $checker = Join-Path $RepoRoot 'scripts\git-hooks\pre_commit_check.py'
 
         try {
-            # 1) Oversized file (>20 KB) MUST be rejected.
-            $bigText = ('x = "' + ('a' * 100) + '"' + "`n") * 220
+            # 1) Oversized file (>30 KB) MUST be rejected.
+            $bigText = ('x = "' + ('a' * 100) + '"' + "`n") * 320
             Set-Content -LiteralPath $probeFile -Value $bigText -Encoding ASCII
             git add -f -- '_hook_size_probe.tmp.py'
             $prevEap = $ErrorActionPreference
@@ -29,11 +29,11 @@ try {
             $ErrorActionPreference = $prevEap
             git reset -q HEAD -- '_hook_size_probe.tmp.py'
             if ($blockedExit -eq 0) {
-                throw 'Self-test FAILED: oversized file (>20 KB) was NOT blocked!'
+                throw 'Self-test FAILED: oversized file (>30 KB) was NOT blocked!'
             }
-            Write-Output '[Hooks] Self-test 1/2 PASS: oversized file (>20 KB) blocked as expected.'
+            Write-Output '[Hooks] Self-test 1/2 PASS: oversized file (>30 KB) blocked as expected.'
 
-            # 2) Small split file (<20 KB) MUST pass.
+            # 2) Small split file (<30 KB) MUST pass.
             Set-Content -LiteralPath $probeFile -Value "x = 'ok'`n" -Encoding ASCII
             git add -f -- '_hook_size_probe.tmp.py'
             $prevEap = $ErrorActionPreference
@@ -44,9 +44,9 @@ try {
             git reset -q HEAD -- '_hook_size_probe.tmp.py'
             if ($passExit -ne 0) {
                 Write-Output ($probeOut2 | Out-String)
-                throw 'Self-test FAILED: small file (<20 KB) was unexpectedly rejected!'
+                throw 'Self-test FAILED: small file (<30 KB) was unexpectedly rejected!'
             }
-            Write-Output '[Hooks] Self-test 2/2 PASS: split small file (<20 KB) passed.'
+            Write-Output '[Hooks] Self-test 2/2 PASS: split small file (<30 KB) passed.'
         } finally {
             if (Test-Path -LiteralPath $probeFile) {
                 Remove-Item -LiteralPath $probeFile -Force

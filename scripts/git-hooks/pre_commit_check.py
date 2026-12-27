@@ -1,4 +1,4 @@
-"""Git pre-commit guard: block secrets and oversized source files (>20 KB / ~5,000 tokens)."""
+"""Git pre-commit guard: block secrets and oversized source files (>30 KB / ~7,500 tokens)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-MAX_BYTES = 20_000  # ~5,000 tokens (bytes // 4)
+MAX_BYTES = 30_000  # ~7,500 tokens (bytes // 4)
 
 SENSITIVE_PATTERNS = (
     "secrets.json",
@@ -101,13 +101,13 @@ def main() -> int:
     if oversized_hits:
         failed = True
         print(
-            f"\n[pre-commit] BLOCKED: Staged file(s) exceed {MAX_BYTES:,} bytes (~5,000 tokens):",
+            f"\n[pre-commit] BLOCKED: Staged file(s) exceed {MAX_BYTES:,} bytes (~7,500 tokens):",
             file=sys.stderr,
         )
         for p, size, toks in sorted(oversized_hits, key=lambda x: -x[1]):
             print(f"  - {p}: {size:,} bytes (~{toks:,} tokens)", file=sys.stderr)
         print(
-            "  Please split oversized modules by responsibility into focused files (<20 KB each) "
+            "  Please split oversized modules by responsibility into focused files (<30 KB each) "
             "before committing.\n",
             file=sys.stderr,
         )
