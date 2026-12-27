@@ -16,12 +16,12 @@
 ## 界面实拍
 
 ### 1. 全屏真彩 TUI 主界面
-像素掌机徽标、`v1.5.14` 版本与连接信息、工作区与记忆策略摘要、可折叠代码与媒体卡片，以及常驻底栏（实时显示权限模式、当前模型、模式与思考深度、上下文负载、官方余量与 MCP 链路状态）：
+像素掌机徽标、版本与连接信息、工作区与记忆策略摘要、可折叠代码与媒体卡片，以及常驻底栏（实时显示权限模式、当前模型、模式与思考深度、上下文负载、官方余量与 MCP 链路状态）：
 
 ![全屏 TUI 主界面](docs/images/tui-main.png)
 
 ### 2. 按需唤起的新粗野风格伴生控制窗（`/ui`）
-平时隐藏，在 CLI 输入 `/ui` 唤起——左侧为账号/模型/思考深度/Chat↔Task 与上下文滚存阈值滑块，右侧为官方配额/本地账本、MCP 自动前缀配置与输入文件暂存区（支持明暗双主题与中英切换）：
+平时隐藏，在 CLI 输入 `/ui` 唤起——支持**窗口原生置顶图钉**（自动记忆置顶状态）、明暗双主题与中英切换；左侧为账号/模型/思考深度/Chat↔Task 与上下文滚存阈值滑块，右侧为官方配额/本地账本、MCP 自动前缀配置与输入文件暂存区：
 
 <p align="center">
   <img src="docs/images/ui-control.png" alt="伴生小窗：控制中心与会话上下文" width="380" />
@@ -39,7 +39,7 @@
 | **终端看图与大文件下载卡** | 网页生成图片自动落盘并在终端内渲染 **24 位真彩半块预览**（无需安装 Pillow，支持 `[↗]` 看原图 / `[↓]` 存至下载）；PDF / PPT / Word / Excel / ZIP 等文件在生成时即绑定真实下载直链，点 `[↓ 下载]` 通过浏览器原生下载接口后台直下，无需点网页；随时 `/preview <路径>` 预览本地文件。 |
 | **交互审批、排队与插话** | 权限模式支持 `[只读]` → `[询问]` → `[自动]`（`Shift+Tab` 切换）；`[询问]` 模式下终端弹出三选项交互选择器（`↑`/`↓` + `Enter`、`1-3` 或鼠标点击，等待审批不超时，停止任务先自动拒权再停流）；生成期间支持 `Enter` 排队与 **`Alt+S` / `/steer` 立即打断插话**。 |
 | **智能 MCP 链路与会话记忆** | 底栏实时监控 MCP 状态（`●MCP热连` / `●MCP待唤醒` / `●MCP需重授权` / `●MCP离线`），`smart` 模式在新对话首轮自动挂载 `@Chip` 唤醒、热连后免刷屏；按对话 ID 持久化上下文负载，防重启清零与跨对话串台；达阈值自动压缩滚存（`/compact`）并归档至 `handoffs/`。 |
-| **后台静默与稳定性加固** | Windows `WS_EX_TOOLWINDOW` 离屏隐藏不触发 Chromium 降频；官方额度复用单一后台常驻标签页静默刷新不弹窗抢焦；内置后台侧边栏断连检测、长文本原子粘贴与提交确认防误判。 |
+| **伴生控制窗与后台静默** | `/ui` 支持 Windows 原生置顶（图钉按钮 + 重启自动恢复）与双行不拥挤顶栏；后台浏览器通过 `WS_EX_TOOLWINDOW` 离屏隐藏防 Chromium 降频；官方额度复用单个固定常驻标签页（`pinned`）静默刷新，不反复开关标签页、不抢焦；内置侧边栏断连检测、长文本原子粘贴与提交确认防误判。 |
 | **本地回环接口与长任务** | 暴露本机 `127.0.0.1:18765/v1` OpenAI 兼容接口（SSE 流、`reasoning_content`、Base64 图片）与 `-p --json` 管道模式；支持 `/goal` 多轮长任务闭环、`/plan` 只读规划、`/review` Diff 审查与 `/rewind` Git 快照。 |
 
 ---
@@ -100,18 +100,18 @@ git pull --ff-only origin main; .\venv\Scripts\pip.exe install -r requirements.t
 flowchart TB
     subgraph UI_LAYER["1. 本地交互入口"]
         TUI["全屏真彩 TUI (bridge/tui/)\nsession · transcript · bars\ncode_cards · media_cards · clipboard"]
-        PANEL["伴生控制小窗 (bridge/static/)\nhttp://127.0.0.1:18765"]
+        PANEL["伴生控制小窗 (bridge/static/)\napp · controls · media-panel · i18n-data\nhttp://127.0.0.1:18765 (支持原生置顶)"]
         EXT_CLIENT["OpenAI /v1 客户端 & 管道模式\npython -m bridge.cli -p ... --json"]
     end
 
     subgraph SRV_LAYER["2. 本地 FastAPI 桥接服务 (bridge/srv/ · 127.0.0.1:18765)"]
-        ROUTES["HTTP / SSE 路由层\nroutes_api · routes_llm\nroutes_session · routes_media"]
+        ROUTES["HTTP / SSE 路由层\nroutes_api · routes_llm\nroutes_session · routes_media\nbrowser_vis · companion_pin"]
         ENGINE["回合流控与会话引擎\nturn_engine · stream_core\nsession_store · handoff"]
         FEAT["特性与链路监测\nmcp_health · bridge/features/\n(goal / plan / review / rewind)"]
     end
 
     subgraph EXT_LAYER["3. Chrome / Edge MV3 扩展 (extension/)"]
-        BG["后台 Service Worker\nbridge-ws · bridge-ws-commands\nbridge-ws-usage (常驻用量页)\nbridge-ws-media (chrome.downloads)"]
+        BG["后台 Service Worker\nbridge-ws · bridge-ws-commands\nbridge-ws-usage (单个固定常驻用量页)\nbridge-ws-media (chrome.downloads)"]
         DOM["页面 DOM 引擎 (content/bridge/)\ndom-composer (原子粘贴) · dom-media (直链捕获)\ndom-approval (三态审批) · dom-mode-health\ndom-turn-stream · dom-models · dom-conversations"]
     end
 
