@@ -160,3 +160,45 @@ def test_new_chat_never_inherits_previous_conversation_load(monkeypatch, tmp_pat
     assert srv.state.session.conv_id == "brandnew222222"
     assert srv.state.session.turn_count == 0
     assert srv.state.session.total_est_tokens(2000) == 0
+
+
+def test_companion_pin_endpoint_and_config_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from bridge import server as srv
+    from bridge.srv import routes_session as rs_mod
+
+    state_box = {"pinned": False, "calls": []}
+
+    def fake_pin(_profile_dir: str, action: str):
+        state_box["calls"].append(action)
+        if action == "status":
+            return {"ok": True, "windows": 1, "pinned": state_box["pinned"], "error": ""}
+        if action == "pin":
+            state_box["pinned"] = True
+        elif action == "unpin":
+            state_box["pinned"] = False
+        else:
+            state_box["pinned"] = not state_box["pinned"]
+        return {"ok": True, "windows": 1, "pinned": state_box["pinned"], "error": ""}
+
+    monkeypatch.setattr(rs_mod, "_control_windows_companion_pin", fake_pin)
+    monkeypatch.setattr(rs_mod, "_control_linux_companion_pin", fake_pin)
+    monkeypatch.setattr(rs_mod.os, "name", "nt")
+
+    with TestClient(srv.app) as client:
+        r_bad = client.post("/api/companion/pin", json={"action": "invalid"})
+        assert r_bad.status_code == 400
+
+        r1 = client.post("/api/companion/pin", json={"action": "toggle"})
+        assert r1.status_code == 200
+        assert r1.json() == {"ok": True, "windows": 1, "pinned": True, "error": ""}
+        assert srv.state.config["ui"]["companion_pinned"] is True
+
+        r_st = client.post("/api/companion/pin", json={"action": "status"})
+        assert r_st.status_code == 200
+        assert r_st.json()["pinned"] is True
+
+        r2 = client.post("/api/companion/pin", json={"action": "unpin"})
+        assert r2.status_code == 200
+        assert r2.json()["pinned"] is False
+        assert srv.state.config["ui"]["companion_pinned"] is False

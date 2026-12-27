@@ -12,6 +12,8 @@
   let currentState = null;
   let toastTimer = 0;
   let browserHidden = true;
+  let windowPinned = false;
+  let pinInitialized = false;
 
   const $ = (id) => document.getElementById(id);
   const tr = (key) => (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
@@ -80,6 +82,16 @@
     return tr('modeAlways');
   }
 
+  function applyPinState(pinned) {
+    windowPinned = !!pinned;
+    const btn = $('btnPinWindow');
+    if (btn) {
+      btn.classList.toggle('active', windowPinned);
+      btn.setAttribute('aria-pressed', windowPinned ? 'true' : 'false');
+      btn.setAttribute('title', windowPinned ? tr('tipUnpinWindow') : tr('tipPinWindow'));
+    }
+  }
+
   function applyStaticI18n() {
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     document.title = tr('title');
@@ -97,6 +109,7 @@
       const k = el.getAttribute('data-i18n-title');
       if (k) el.setAttribute('title', tr(k));
     });
+    applyPinState(windowPinned);
   }
 
   function showToast(msg, isError) {
@@ -190,6 +203,14 @@
     $('tabUrl').title = tabUrlText;
 
     controlsApi.renderExtOutdatedBanner(st);
+    if (!pinInitialized) {
+      pinInitialized = true;
+      const wantPin = !!(st.config && st.config.ui && st.config.ui.companion_pinned);
+      api('/api/companion/pin', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: wantPin ? 'pin' : 'status' }),
+      }).then((res) => { if (res && res.ok) applyPinState(!!res.pinned); }).catch(() => {});
+    }
 
     const profCfg = (st.config && st.config.profiles) || { active: 'default', items: {} };
     const sel = $('profileSelect');
@@ -389,8 +410,8 @@
 
   const controlsApi = window.GWB_bindControls({
     $, api, tr, showToast, renderState, loadMedia, modeLabel,
-    applyTheme, applyMcpCollapse, applyStaticI18n,
-    getState: () => ({ lang, theme, mcpOpen, currentState, browserHidden }),
+    applyTheme, applyMcpCollapse, applyStaticI18n, applyPinState,
+    getState: () => ({ lang, theme, mcpOpen, currentState, browserHidden, windowPinned }),
     setState: (patch) => {
       if ('lang' in patch) lang = patch.lang;
       if ('theme' in patch) theme = patch.theme;
