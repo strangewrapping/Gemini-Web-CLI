@@ -202,3 +202,33 @@ def test_companion_pin_endpoint_and_config_persistence(monkeypatch: pytest.Monke
         assert r2.status_code == 200
         assert r2.json()["pinned"] is False
         assert srv.state.config["ui"]["companion_pinned"] is False
+
+
+def test_project_memory_appends_below_prompt_and_skips_after_resume(tmp_path) -> None:
+    from bridge.features.memory import ProjectMemory, wrap_prompt_with_memory
+    from bridge.features.router import FeatureRouter
+    from bridge.srv.handoff import _build_preview_from_messages
+
+    (tmp_path / "AGENTS.md").write_text("# My Rules\nRule 1", encoding="utf-8")
+    console = SimpleNamespace(print=lambda *a, **k: None)
+
+    # 1) User prompt stays on top so /mcp stays at index 0 and bubble top matches user input.
+    wrapped = wrap_prompt_with_memory("/mcp 都满意，保存了", ProjectMemory(tmp_path / "AGENTS.md", "# My Rules"))
+    assert wrapped.startswith("/mcp 都满意，保存了\n")
+    assert "[Project Memory loaded from `AGENTS.md`" in wrapped
+
+    # 2) /resume marks memory injected so resuming an existing chat does not re-dump AGENTS.md.
+    r = FeatureRouter(tmp_path, tmp_path, reserved_commands=set())
+    assert r.preprocess_prompt("/resume 1", console) == "/resume 1"
+    out = r.preprocess_prompt("/mcp 都满意，保存了", console)
+    assert out == "/mcp 都满意，保存了"
+
+    # 3) Preview builder strips both old (prepended) and new (appended) project memory blocks.
+    prev = _build_preview_from_messages(
+        [
+            {"role": "user", "text": "[Project Memory loaded from `AGENTS.md`]\nrules\n---\n旧消息正文"},
+            {"role": "user", "text": "新消息正文\n\n---\n[Project Memory loaded from `AGENTS.md`]\nrules"},
+        ],
+        limit=2,
+    )
+    assert [p["text"] for p in prev] == ["旧消息正文", "新消息正文"]
