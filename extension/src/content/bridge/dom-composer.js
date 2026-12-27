@@ -238,17 +238,32 @@
       || document;
   }
 
+  function isAttachedNodePresent(el) {
+    if (!el || !el.isConnected || el.hidden) return false;
+    for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+      if (cur.hidden) return false;
+      const style = window.getComputedStyle(cur);
+      // Do NOT reject opacity:0 here — hidden Chrome windows pause CSS enter transitions at opacity:0!
+      if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    }
+    return true;
+  }
+
   function countAttachmentPreviews(editor) {
     const area = getComposerArea(editor);
+    const primary = Array.from(area.querySelectorAll('uploader-file-preview, gem-media-attachment'))
+      .filter(isAttachedNodePresent);
     const selector = [
-      'uploader-file-preview', 'file-preview-chip', '.file-preview', '.image-preview',
+      'file-preview-chip', '.file-preview', '.image-preview',
       '.attachment-preview', '.attachment-chip', '[data-test-id="file-preview"]', '[data-test-id="file-chip"]',
       '[data-test-id*="attachment"]', 'button[aria-label*="Remove file" i]', 'button[aria-label*="Remove image" i]',
-      'button[aria-label*="移除文件"]', 'button[aria-label*="移除图片"]', 'button[aria-label*="移除"]',
-      'button[aria-label*="删除附件"]', 'img[src^="blob:"]', 'img[src^="data:"]', 'video[src^="blob:"]',
-      'video[src^="data:"]', '.file-chip'
+      'button[aria-label*="移除附件"]', 'button[aria-label*="移除文件"]', 'button[aria-label*="移除图片"]',
+      'button[aria-label*="删除附件"]', 'img.gem-attachment-style-img', 'img[src^="blob:"]', 'img[src^="data:"]',
+      'video[src^="blob:"]', 'video[src^="data:"]', '.file-chip'
     ].join(', ');
-    const raw = Array.from(area.querySelectorAll(selector)).filter(function (el) { return D.isCssVisible(el); });
+    const raw = primary.length
+      ? primary
+      : Array.from(area.querySelectorAll(selector)).filter(isAttachedNodePresent);
     let count = 0;
     for (const el of raw) {
       let nested = false;
@@ -338,7 +353,7 @@
       if (isAttachmentDetected()) return true;
       editor.focus();
       editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
-      return await waitForAttachStart(hasVideo ? 3000 : 2000);
+      return await waitForAttachStart(hasVideo ? 4000 : 3200);
     };
 
     const tryDrop = async function () {

@@ -46,13 +46,13 @@ def load_project_memory(cwd: Path, max_bytes: int = DEFAULT_MAX_MEMORY_BYTES) ->
 
 
 def wrap_prompt_with_memory(prompt: str, memory: ProjectMemory) -> str:
-    """Prepend project memory block cleanly on the first turn of a session."""
+    """Attach project memory block below the user prompt on the first turn of a fresh session."""
     note = "\n... [truncated]" if memory.truncated else ""
     return (
-        f"[Project Memory loaded from `{memory.path.name}` — follow these project rules]\n"
-        f"{memory.content}{note}\n"
+        f"{prompt}\n\n"
         f"---\n"
-        f"{prompt}"
+        f"[Project Memory loaded from `{memory.path.name}` — follow these project rules]\n"
+        f"{memory.content}{note}"
     )
 
 

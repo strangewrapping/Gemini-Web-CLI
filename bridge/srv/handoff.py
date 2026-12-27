@@ -77,6 +77,17 @@ async def restore_new_chat_preferences(state: Any, ext: ExtensionConnection, *, 
                     await asyncio.sleep(0.7)
 
 
+def _strip_project_memory_for_preview(text: str) -> str:
+    s = str(text or "").strip()
+    if s.startswith("[Project Memory loaded from"):
+        parts = s.split("\n---\n", 1)
+        if len(parts) == 2 and parts[1].strip():
+            s = parts[1].strip()
+    elif "\n---\n[Project Memory loaded from" in s:
+        s = s.split("\n---\n[Project Memory loaded from", 1)[0].strip()
+    return s
+
+
 def _build_preview_from_messages(raw_messages: Any, limit: int = 4, max_chars: int = 100) -> List[Dict[str, str]]:
     if not isinstance(raw_messages, list) or not raw_messages:
         return []
@@ -85,7 +96,8 @@ def _build_preview_from_messages(raw_messages: Any, limit: int = 4, max_chars: i
         if not isinstance(m, dict):
             continue
         role = "user" if str(m.get("role") or "").lower() == "user" else "assistant"
-        raw_txt = re.sub(r"[*_`#]+", "", re.sub(r"\s+", " ", str(m.get("text") or "")).strip()).strip()
+        cleaned = _strip_project_memory_for_preview(str(m.get("text") or ""))
+        raw_txt = re.sub(r"[*_`#]+", "", re.sub(r"\s+", " ", cleaned).strip()).strip()
         if not raw_txt:
             continue
         if len(raw_txt) > max_chars:

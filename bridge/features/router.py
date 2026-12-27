@@ -90,6 +90,8 @@ class FeatureRouter:
         if low.startswith("/") and not low.startswith(("/web ", "/raw ", "/mcp ")):
             if low in {"/new", "/clear", "/handoff", "/compact"}:
                 self.reset_session_memory_flag()
+            elif low == "/resume" or low.startswith("/resume "):
+                self._memory_injected_for_session = True
             return user_in
 
         res = expand_prompt_mentions(user_in, self.cwd)
