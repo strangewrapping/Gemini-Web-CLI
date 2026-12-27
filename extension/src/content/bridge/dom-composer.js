@@ -402,6 +402,7 @@
   Object.assign(D, {
     clearEditor: clearEditor,
     insertTextAtCursor: insertTextAtCursor,
+    dismissOpenOverlays: dismissOpenOverlays,
     injectMcpChipPrefix: injectMcpChipPrefix,
     hasUploadSpinner: hasUploadSpinner,
     attachImages: attachImages

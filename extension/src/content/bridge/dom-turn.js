@@ -63,6 +63,10 @@
         await D.sleep(250);
         if (turnState.cancelled) return;
       }
+      if (D.dismissOpenOverlays && D.dismissOpenOverlays()) {
+        await D.sleep(100);
+        if (turnState.cancelled) return;
+      }
 
       let editor = D.findEditor();
       if (!editor) {

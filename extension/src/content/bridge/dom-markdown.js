@@ -112,13 +112,23 @@
   function autoExpandThoughtsIfCollapsed(container, expandedSet) {
     if (!container) return;
     const toggleBtns = container.querySelectorAll(
-      'model-thoughts button[aria-expanded="false"], thought-chip button[aria-expanded="false"], button.thoughts-header-button[aria-expanded="false"], [data-test-id*="thought"] button[aria-expanded="false"], [class*="thought"] button[aria-expanded="false"], [class*="trajectory"] button[aria-expanded="false"], [class*="reasoning"] button[aria-expanded="false"], model-thoughts button, thought-chip button'
+      'model-thoughts button.thoughts-header-button, model-thoughts button[data-test-id*="thought"], thought-chip button, button.thoughts-header-button, button[data-test-id*="thought-toggle"], button[data-test-id*="thoughts-toggle"]'
     );
+    const thoughtLabelRe = /^(?:show\s*thinking|thinking(?:\s+process)?|thought\s*for\b|显示思考过程|显示思路|展开思考|思考过程|已思考)/i;
     for (const btn of toggleBtns) {
       if (expandedSet.has(btn) || !D.isVisible(btn)) continue;
+      if (btn.closest && btn.closest('message-content, table, code-block, message-actions, .response-footer, .table-footer, remy-confirmation-card-v2, user-query, generated-image, image-container, single-image, gem-media-attachment')) {
+        continue;
+      }
+      const hasPopup = String(btn.getAttribute('aria-haspopup') || '').toLowerCase();
+      if (hasPopup === 'menu' || hasPopup === 'listbox' || hasPopup === 'dialog') continue;
+      if (/(?:mat-mdc-menu-trigger|mat-menu-trigger|export|copy|more|download|image|preview)/i.test(String(btn.className || ''))) {
+        continue;
+      }
       const ariaExp = btn.getAttribute('aria-expanded');
+      if (ariaExp === 'true') continue;
       const txt = D.normText(btn.textContent || btn.getAttribute('aria-label') || '');
-      if (ariaExp === 'false' || /^(?:show\s*thinking|显示思考过程|显示思路|展开思考)/i.test(txt)) {
+      if (thoughtLabelRe.test(txt)) {
         expandedSet.add(btn);
         D.dispatchRealClick(btn);
       }
