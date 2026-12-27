@@ -154,6 +154,7 @@ const vm = require('node:vm');
 let pasteEvents = 0;
 let execCalls = 0;
 const composerCtx = {
+  Date,
   DataTransfer: class { constructor() { this.m = {}; } setData(k, v) { this.m[k] = v; } getData(k) { return this.m[k] || ''; } },
   ClipboardEvent: class { constructor(t, o) { this.type = t; this.clipboardData = o.clipboardData; } },
   InputEvent: class { constructor(t, o) { this.type = t; } },

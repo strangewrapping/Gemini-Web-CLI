@@ -159,7 +159,24 @@
             }
           } catch (e) {}
         }
-        W.wsSend({ type: 'NEW_CHAT_DONE', requestId: msg.requestId || null, tabId: tab.id, ok: !!(resp && resp.ok), url: (resp && resp.url) || tab.url || '', error: (resp && resp.error) || '' });
+        let newActiveModel = '';
+        let newThinkingLevel = '';
+        if (resp && resp.ok) {
+          try {
+            const stNow = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_DOM_STATUS' });
+            if (stNow && stNow.ok) {
+              if (stNow.activeModel) { newActiveModel = stNow.activeModel; info.activeModel = stNow.activeModel; }
+              if (stNow.thinkingLevel !== undefined) { newThinkingLevel = stNow.thinkingLevel; info.thinkingLevel = stNow.thinkingLevel; }
+              if (stNow.chatMode) info.chatMode = stNow.chatMode;
+            }
+          } catch (e) {}
+        }
+        W.wsSend({
+          type: 'NEW_CHAT_DONE', requestId: msg.requestId || null, tabId: tab.id, ok: !!(resp && resp.ok),
+          url: (resp && resp.url) || tab.url || '',
+          activeModel: newActiveModel, thinkingLevel: newThinkingLevel,
+          error: (resp && resp.error) || ''
+        });
       } else if (type === 'LIST_MODELS') {
         const resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_LIST_MODELS', payload: msg });
         if (resp && resp.ok) {

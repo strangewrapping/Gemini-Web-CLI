@@ -154,12 +154,12 @@
         await D.injectMcpChipPrefix(editor, prefixConfig, turnId);
         if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
         if (prefixConfig.extra_prefix && (prefixConfig.extra_prefix_scope === 'always' || existingUserTurns === 0)) {
-          D.insertTextAtCursor(editor, prefixConfig.extra_prefix + '\n');
+          await D.insertTextAtCursor(editor, prefixConfig.extra_prefix + '\n');
         }
       }
 
       if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
-      if (text) D.insertTextAtCursor(editor, text);
+      if (text) await D.insertTextAtCursor(editor, text);
       if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
       if (text && !(editor.innerText || '').trim()) {
         turnState.emitError('input_failed', 'Could not enter the prompt into the Gemini composer.');

@@ -21,7 +21,7 @@
     editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
   }
 
-  function insertTextAtCursor(editor, text) {
+  async function insertTextAtCursor(editor, text) {
     const str = String(text || '');
     if (!str) return;
     editor.focus();
@@ -43,12 +43,21 @@
     const lines = str.split('\n');
     const useAtomicPasteFirst = lines.length > 3 || str.length > 300;
     if (useAtomicPasteFirst) {
+      let pastePrevented = false;
       try {
         const dtAtomic = new DataTransfer();
         dtAtomic.setData('text/plain', str);
-        editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dtAtomic }));
+        const pasteEvt = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dtAtomic });
+        editor.dispatchEvent(pasteEvt);
+        pastePrevented = !!pasteEvt.defaultPrevented;
       } catch (e) { /* fall back to execCommand */ }
       if (hasGrowth()) return;
+      // Quill handles ClipboardEvent('paste') asynchronously; wait briefly before falling back to execCommand to avoid 2x double-paste.
+      const waitDeadline = Date.now() + (pastePrevented ? 320 : 200);
+      while (Date.now() < waitDeadline) {
+        await D.sleep(20);
+        if (hasGrowth()) return;
+      }
     }
 
     for (let i = 0; i < lines.length; i++) {
@@ -155,7 +164,7 @@
     const fallbackPlain = (prefixConfig && prefixConfig.fallback_plain_prefix) || ('@' + appName + ' ');
 
     if (!triggerChip) {
-      insertTextAtCursor(editor, fallbackPlain);
+      await insertTextAtCursor(editor, fallbackPlain);
       return { chipTriggered: false, mode: 'plain' };
     }
 
@@ -166,16 +175,16 @@
     const totalWaitMs = Math.max(200, Number(prefixConfig && prefixConfig.chip_wait_ms) || 3200);
     const firstWaitMs = Math.max(100, Math.floor(totalWaitMs / 2));
     const queryStr = '@' + chipQuery;
-    insertTextAtCursor(editor, queryStr);
+    await insertTextAtCursor(editor, queryStr);
 
     let matchedOption = await waitForMentionOption(appName, chipQuery, firstWaitMs);
     if (!matchedOption) {
       // Cold-start retry: clear and type '@' separately so Quill/Angular opens the extensions mention menu.
       clearEditor(editor);
       await D.sleep(60);
-      insertTextAtCursor(editor, '@');
+      await insertTextAtCursor(editor, '@');
       await D.sleep(120);
-      insertTextAtCursor(editor, chipQuery);
+      await insertTextAtCursor(editor, chipQuery);
       matchedOption = await waitForMentionOption(appName, chipQuery, Math.max(100, totalWaitMs - firstWaitMs));
     }
 
@@ -183,7 +192,7 @@
       D.dispatchRealClick(matchedOption);
       await D.sleep(220);
       const currentTxt = editor.innerText || '';
-      if (currentTxt && !/\s$/.test(currentTxt)) insertTextAtCursor(editor, ' ');
+      if (currentTxt && !/\s$/.test(currentTxt)) await insertTextAtCursor(editor, ' ');
       D.sendBridgeEvent({
         type: 'TURN_STAGE',
         turnId: turnId,
@@ -195,13 +204,13 @@
 
     const existingAfterQuery = D.normText(editor.innerText || '');
     if (existingAfterQuery.toLowerCase() === queryStr.toLowerCase() && fallbackPlain.trim().toLowerCase() === queryStr.toLowerCase()) {
-      insertTextAtCursor(editor, ' ');
+      await insertTextAtCursor(editor, ' ');
     } else {
       clearEditor(editor);
       if (D.normText(editor.innerText || '').toLowerCase() !== fallbackPlain.trim().toLowerCase()) {
-        insertTextAtCursor(editor, fallbackPlain);
+        await insertTextAtCursor(editor, fallbackPlain);
       } else {
-        insertTextAtCursor(editor, ' ');
+        await insertTextAtCursor(editor, ' ');
       }
     }
     D.sendBridgeEvent({

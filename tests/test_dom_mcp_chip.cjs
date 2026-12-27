@@ -133,7 +133,71 @@ function testEstimateDomContextDeduplicatesNestedUserQueries(source) {
   assert.equal(stats.estInTokens, 10000, 'nested user-query text must not be summed multiple times');
 }
 
+async function testAsyncAtomicPasteDoesNotDoubleInsert(source) {
+  let execInsertCount = 0;
+  const longPrompt = '[Session Handoff Brief]\n' + '- item line with markdown\n'.repeat(20) + '继续';
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.attrs['contenteditable'] = 'true';
+  editor.dispatchEvent = (ev) => {
+    if (ev && ev.type === 'paste') {
+      ev.defaultPrevented = true;
+      const pasted = ev.clipboardData && ev.clipboardData.getData('text/plain');
+      setTimeout(() => {
+        editor.innerText += pasted;
+        editor.textContent += pasted;
+      }, 20);
+    }
+    return true;
+  };
+
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage() { return Promise.resolve(); } } },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      createElement: (tag) => makeElement(tag),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText') {
+          execInsertCount++;
+          editor.innerText += val;
+          editor.textContent += val;
+          return true;
+        }
+        return false;
+      },
+      querySelectorAll() { return []; },
+      querySelector() { return null; },
+    },
+    DataTransfer: function DataTransfer() {
+      const store = {};
+      this.setData = (k, v) => { store[k] = String(v); };
+      this.getData = (k) => store[k] || '';
+    },
+    ClipboardEvent: function ClipboardEvent(t, opts) {
+      this.type = t;
+      this.defaultPrevented = false;
+      this.clipboardData = opts && opts.clipboardData;
+    },
+    KeyboardEvent: function KeyboardEvent(t, opts) { this.type = t; Object.assign(this, opts || {}); },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    location: { href: 'https://gemini.google.com/app', pathname: '/app' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    setTimeout, clearTimeout, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  await context.__GWB_DOM__.insertTextAtCursor(editor, longPrompt);
+  assert.equal(execInsertCount, 0, 'async Quill paste must NOT fall through to execCommand double-insert');
+  assert.equal(editor.innerText, longPrompt, 'prompt must be inserted exactly once');
+}
+
 module.exports = {
   testMcpChipColdLoadRetryAndHiddenWindow,
   testEstimateDomContextDeduplicatesNestedUserQueries,
+  testAsyncAtomicPasteDoesNotDoubleInsert,
 };

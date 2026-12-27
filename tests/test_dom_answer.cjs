@@ -18,6 +18,7 @@ const {
 const {
   testMcpChipColdLoadRetryAndHiddenWindow,
   testEstimateDomContextDeduplicatesNestedUserQueries,
+  testAsyncAtomicPasteDoesNotDoubleInsert,
 } = require('./test_dom_mcp_chip.cjs');
 
 const source = loadBridgeDomSource();
@@ -417,6 +418,7 @@ async function testModeSwitchAndRollbackFailFast() {
   await testApprovalWaitPausesDomTimeout(source);
   await testMcpChipColdLoadRetryAndHiddenWindow(source);
   testEstimateDomContextDeduplicatesNestedUserQueries(source);
+  await testAsyncAtomicPasteDoesNotDoubleInsert(source);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
