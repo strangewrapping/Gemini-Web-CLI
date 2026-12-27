@@ -1,7 +1,7 @@
 # Gemini Web CLI
 
 <p align="left">
-  <img src="https://img.shields.io/badge/Version-v1.5.15-2563eb" alt="Version v1.5.15" />
+  <img src="https://img.shields.io/badge/Version-v1.5.16-2563eb" alt="Version v1.5.16" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS-0ea5e9" alt="Windows 10/11 | macOS" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3b82f6" alt="Python 3.10+" />
