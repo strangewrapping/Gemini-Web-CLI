@@ -17,9 +17,10 @@ DEFAULT_IDLE_TTL_S = 3600.0  # 60 minutes (paired with LSM 4h idle timeout)
 _HEALTH_CACHE_TTL_S = 4.0
 
 _DISCONNECT_REPLY_RE = re.compile(
-    r"(?:local\s*shell\s*mcp|mcp\s*(?:会话|连接|服务|session))"
+    r"(?:(?:local\s*shell\s*mcp|mcp\s*(?:会话|连接|服务|session))"
     r"[\s\S]{0,180}"
-    r"(?:断开|断连|终止|401|unauthorized|未就绪|未连接|没有连上|没连上|未连上|未挂载|没有挂载|工具列表.{0,12}没有|已失效|过期|不可用|disconnected|terminated|expired|session\s*(?:closed|not\s*found))",
+    r"(?:断开|断连|终止|401|unauthorized|未就绪|未连接|没有连上|没连上|未连上|未挂载|没有挂载|工具列表.{0,12}没有|已失效|过期|不可用|disconnected|terminated|expired|session\s*(?:closed|not\s*found))"
+    r"|(?:未挂载|没有挂载|未连接|没有连接|未启用|无法调用)[\s\S]{0,80}(?:local\s*shell\s*mcp|\bmcp\b|终端工具|本机文件系统))",
     re.IGNORECASE,
 )
 _AUTH_ERROR_REPLY_RE = re.compile(
@@ -204,6 +205,15 @@ def mark_mcp_disconnected(state: Any, reason: str = "disconnected") -> None:
     tr = _tracker(state)
     tr["last_disconnect_ts"] = time.monotonic()
     tr["last_disconnect_reason"] = str(reason or "disconnected")
+
+
+def mark_mcp_cold_for_new_chat(state: Any, reason: str = "new_conversation") -> None:
+    """Clear per-conversation MCP warm binding when opening a brand-new blank chat."""
+    tr = _tracker(state)
+    now = time.monotonic()
+    tr["warm_conv_id"] = ""
+    tr["last_disconnect_ts"] = max(now, float(tr.get("last_warm_ts") or 0.0) + 0.001)
+    tr["last_disconnect_reason"] = str(reason or "new_conversation")
 
 
 def mark_mcp_auth_expired(state: Any) -> None:

@@ -284,9 +284,10 @@
     for (const item of tagged) {
       let text = '';
       if (item.role === 'user') {
-        const clone = item.el.cloneNode(true);
+        const innerTarget = (item.el.querySelector && item.el.querySelector('.query-text, [data-test-id="query-text"], .user-query-bubble-with-background')) || item.el;
+        const clone = innerTarget.cloneNode(true);
         if (clone.querySelectorAll) {
-          clone.querySelectorAll('button, mat-icon, svg, .cdk-visually-hidden, .visually-hidden, .sr-only').forEach(function (n) { n.remove(); });
+          clone.querySelectorAll('button, mat-icon, svg, textarea, [hidden], [aria-hidden="true"], .cdk-visually-hidden, .visually-hidden, .sr-only').forEach(function (n) { n.remove(); });
         }
         text = String(clone.innerText || clone.textContent || '').trim().replace(/^(?:你说|You\s+said)\s*[:：]?\s*/i, '').trim();
       } else {

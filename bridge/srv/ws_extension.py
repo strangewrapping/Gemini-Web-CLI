@@ -271,6 +271,13 @@ def _apply_ack_update(state: Any, conn: ExtensionConnection, mtype: str, msg: di
             conn.active_model = str(msg["activeModel"])
         if isinstance(msg.get("levels"), list) and msg["levels"]:
             conn.available_thinking_levels = [str(x) for x in msg["levels"]]
+    elif mtype == "NEW_CHAT_DONE" and msg.get("ok"):
+        if msg.get("url"):
+            conn.url = str(msg["url"])
+        if msg.get("activeModel"):
+            conn.active_model = str(msg["activeModel"])
+        if "thinkingLevel" in msg:
+            conn.thinking_level = str(msg.get("thinkingLevel") or "")
     elif mtype == "CHAT_MODE_RESULT" and msg.get("chatMode"):
         conn.chat_mode = str(msg["chatMode"])
     elif mtype == "DOM_INSPECT_RESULT" and isinstance(msg.get("data"), dict):
