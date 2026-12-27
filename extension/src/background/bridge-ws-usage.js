@@ -32,15 +32,14 @@
     if (usageTabLoaded) return Promise.resolve(usageTabId);
     if (usageTabLoadPromise) return usageTabLoadPromise;
     usageTabLoadPromise = (async function () {
-      try {
-        if (chrome.storage && chrome.storage.session) {
-          const res = await chrome.storage.session.get([USAGE_TAB_SESSION_KEY]);
+      for (const area of [chrome.storage && chrome.storage.session, chrome.storage && chrome.storage.local]) {
+        if (!area || usageTabId !== null) continue;
+        try {
+          const res = await area.get([USAGE_TAB_SESSION_KEY]);
           const val = res && res[USAGE_TAB_SESSION_KEY];
-          if (Number.isInteger(val) && val > 0 && usageTabId === null) {
-            usageTabId = val;
-          }
-        }
-      } catch (e) { /* ignore */ }
+          if (Number.isInteger(val) && val > 0) usageTabId = val;
+        } catch (e) { /* ignore */ }
+      }
       usageTabLoaded = true;
       return usageTabId;
     })();
@@ -50,22 +49,27 @@
   function setUsageTabId(id) {
     usageTabId = (Number.isInteger(id) && id > 0) ? id : null;
     usageTabLoaded = true;
-    try {
-      if (chrome.storage && chrome.storage.session) {
+    for (const area of [chrome.storage && chrome.storage.session, chrome.storage && chrome.storage.local]) {
+      if (!area) continue;
+      try {
         if (usageTabId !== null) {
-          chrome.storage.session.set({ [USAGE_TAB_SESSION_KEY]: usageTabId }).catch(function () {});
-        } else {
-          chrome.storage.session.remove([USAGE_TAB_SESSION_KEY]).catch(function () {});
+          area.set({ [USAGE_TAB_SESSION_KEY]: usageTabId }).catch(function () {});
+        } else if (typeof area.remove === 'function') {
+          area.remove([USAGE_TAB_SESSION_KEY]).catch(function () {});
         }
-      }
-    } catch (e) { /* ignore */ }
+      } catch (e) { /* ignore */ }
+    }
+  }
+
+  function isPinnedMonitorTab(tab) {
+    return !!(tab && tab.pinned && isGeminiHostUrl(tab.url) && !isGeminiConversationUrl(tab.url));
   }
 
   function isUsageMonitorTab(tabOrId) {
     if (typeof tabOrId === 'number') return usageTabId !== null && tabOrId === usageTabId;
     if (!tabOrId || typeof tabOrId !== 'object') return false;
     if (usageTabId !== null && tabOrId.id === usageTabId) return true;
-    return isUsageMonitorUrl(tabOrId.url);
+    return isUsageMonitorUrl(tabOrId.url) || isPinnedMonitorTab(tabOrId);
   }
 
   if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.onRemoved) {
@@ -90,11 +94,14 @@
     try {
       const tabs = await chrome.tabs.query({ url: ['https://gemini.google.com/*', 'https://*.gemini.google.com/*'] });
       const tagged = (tabs || []).filter(function (t) {
-        return isUsageMonitorUrl(t.url) && !isGeminiConversationUrl(t.url);
+        return (isUsageMonitorUrl(t.url) || isPinnedMonitorTab(t)) && !isGeminiConversationUrl(t.url);
       });
       if (tagged.length) {
         const keep = tagged[0];
         setUsageTabId(keep.id);
+        if (!keep.pinned) {
+          try { await chrome.tabs.update(keep.id, { pinned: true }); } catch (e) { /* ignore */ }
+        }
         for (let i = 1; i < tagged.length; i++) {
           try { await chrome.tabs.remove(tagged[i].id); } catch (e) { /* ignore */ }
         }
@@ -102,7 +109,7 @@
       }
     } catch (e) { /* ignore */ }
 
-    const created = await chrome.tabs.create({ url: USAGE_TAB_URL, active: false });
+    const created = await chrome.tabs.create({ url: USAGE_TAB_URL, active: false, pinned: true });
     setUsageTabId(created.id);
     await W.waitForTabComplete(created.id, 18000);
     await new Promise(function (r) { setTimeout(r, 1500); });
