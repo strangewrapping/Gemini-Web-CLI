@@ -17,7 +17,7 @@ from bridge.features.callback import run_directed_callback
 
 from .companion_pin import _control_linux_companion_pin, _control_windows_companion_pin
 from .config_helpers import _RESERVED_APP_SEGMENTS, _extract_conv_id, _format_title_prefix, _sanitize_title_text, persist_config
-from .handoff import perform_handoff
+from .handoff import perform_handoff, restore_new_chat_preferences
 from .mcp_health import get_mcp_link_status
 
 
@@ -88,6 +88,8 @@ def register_session_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> N
             state.session.reset()
             state.clear_pending_handoff()
             ext.url = str(resp.get("url") or "https://gemini.google.com/app")
+            if resp.get("ok") and ("thinkingLevel" in resp or "activeModel" in resp):
+                await restore_new_chat_preferences(state, ext)
         snap = state.snapshot()
         await state.broadcast_companion({"type": "STATE", "state": snap})
         return JSONResponse({"ok": bool(resp.get("ok")), "state": snap})

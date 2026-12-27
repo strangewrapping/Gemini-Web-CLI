@@ -278,3 +278,106 @@ def test_mcp_smart_rewakes_on_new_conversation_and_detects_unmounted_reply(tmp_p
     sess_box.conv_id = "conv_new_222"
     st_new = mcp_health.get_mcp_link_status(dummy)
     assert st_new["state"] == "cold" and st_new["reason"] == "new_conversation"
+
+
+def test_auto_handoff_remounts_mcp_and_detects_reverse_unmounted_reply(tmp_path, monkeypatch):
+    assert mcp_health.is_mcp_disconnect_reply(
+        "当前这个交接后的新会话未挂载本机文件系统/终端工具（如 Local Shell MCP 或 Gemini Bridge），因此我无法直接读取。", 0
+    ) is True
+
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    cur_pid = os.getpid()
+    _write_session(tmp_path, pid=cur_pid)
+    monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
+    monkeypatch.setattr(server, "HANDOFFS_DIR", tmp_path / "handoffs")
+    monkeypatch.setattr(server, "PENDING_HANDOFF_PATH", tmp_path / "pending_handoff.json")
+
+    for mode in ("smart", "manual"):
+        ext = server.ExtensionConnection(
+            ws=SimpleNamespace(send_text=AsyncMock()),
+            client_id=f"ext_ho_{mode}",
+            profile_id="default",
+            url="https://gemini.google.com/app/conv_old_ho",
+            active_model="Neon",
+            editor_ready=True,
+        )
+        monkeypatch.setattr(server.state, "extensions", {ext.client_id: ext})
+        monkeypatch.setattr(
+            server.state,
+            "config",
+            {
+                "profiles": {"active": "default", "items": {"default": {}}},
+                "permission_mode": "ask",
+                "gemini_mode": "chat",
+                "thinking_level": "high",
+                "mcp_prefix": {"mode": mode, "auto_retry_on_disconnect": True},
+                "context_guard": {
+                    "auto_handoff": True,
+                    "auto_handoff_threshold_pct": 60,
+                    "retain_recent_pct": 15,
+                    "hard_warn_tokens": 250000,
+                },
+            },
+        )
+        monkeypatch.setattr(server.state, "turn_lock", asyncio.Lock())
+        monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+        monkeypatch.setattr(server.state, "record_last_session", lambda *a, **kw: None)
+        server.state._mcp_tracker = None
+        server.state.session.reset()
+        server.state.session.conv_id = "conv_old_ho"
+        server.state.session.turn_count = 12
+        server.state.session.est_input_tokens = 160000
+        server.state.session.tool_card_count = 3
+        mcp_health.mark_mcp_warm(server.state, pid=cur_pid, conv_id="conv_old_ho")
+
+        switched_think: list[str] = []
+
+        async def fake_send_req(_ext, payload, timeout_s=15.0):
+            if payload.get("type") == "EXTRACT_CONVERSATION":
+                return {
+                    "ok": True,
+                    "url": "https://gemini.google.com/app/conv_old_ho",
+                    "conversationId": "conv_old_ho",
+                    "title": "Old Chat",
+                    "messages": [
+                        {"role": "user", "text": "older history one " * 3000},
+                        {"role": "assistant", "text": "older reply one " * 3000},
+                        {"role": "user", "text": "older history two " * 3000},
+                        {"role": "assistant", "text": "older reply two " * 3000},
+                        {"role": "user", "text": "recent hi"},
+                        {"role": "assistant", "text": "recent hello"},
+                    ],
+                }
+            if payload.get("type") == "NEW_CHAT":
+                return {"type": "NEW_CHAT_DONE", "ok": True, "url": "https://gemini.google.com/app", "activeModel": "Neon", "thinkingLevel": "low"}
+            if payload.get("type") == "SWITCH_THINKING":
+                switched_think.append(str(payload.get("target") or ""))
+                return {"type": "THINKING_RESULT", "ok": True, "switched": True, "activeModel": "Neon", "thinkingLevel": str(payload.get("target") or "")}
+            return {"ok": True}
+
+        monkeypatch.setattr(server.state, "send_ext_request", fake_send_req)
+
+        seen_calls: list[tuple[bool, str]] = []
+
+        async def fake_exec(_ext, prompt, _imgs, **kw):
+            seen_calls.append((bool(kw.get("apply_prefix")), prompt))
+            txt = "已压缩摘要" if not kw.get("count_in_session", True) else "交接后继续执行完成"
+            yield {"kind": "delta", "text": txt}
+            yield {"kind": "done", "final_text": txt, "tool_cards": 1 if kw.get("apply_prefix") else 0, "in_tokens": 100, "out_tokens": 20}
+
+        monkeypatch.setattr(server, "execute_web_turn", fake_exec)
+        body = {"contents": [{"role": "user", "parts": [{"text": "继续"}]}]}
+
+        async def collect():
+            return [ch async for ch in server.stream_turn_chunks(body, "gemini-web")]
+
+        chunks = asyncio.run(collect())
+        assert len(seen_calls) == 2, f"expected summary turn + post-handoff turn in mode={mode}"
+        assert seen_calls[1][0] is True, f"post-handoff turn MUST auto-mount MCP in mode={mode}"
+        assert switched_think == ["high"], f"post-handoff NEW_CHAT must restore thinking_level=high in mode={mode}"
+        assert ext.thinking_level == "high"
+        assert "[Session Handoff Brief]" in seen_calls[1][1]
+        assert any(
+            isinstance(c.get("bridgeEvent"), dict) and c["bridgeEvent"].get("stage") == "mcp_auto_wake"
+            for c in chunks
+        )

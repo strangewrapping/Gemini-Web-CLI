@@ -160,6 +160,8 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                     "idle_timeout": "闲置超时",
                                     "after_disconnect": "上轮断开",
                                     "new_conversation": "新对话首轮",
+                                    "handoff_new_chat": "交接新会话",
+                                    "handoff_reattach": "交接自动续挂",
                                     "session_cold": "首轮建连",
                                 }
                                 rsn_lbl = rsn_map.get(str(b_ev.get("detail") or ""), "待唤醒")

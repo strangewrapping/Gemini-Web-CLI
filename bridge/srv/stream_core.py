@@ -13,12 +13,13 @@ from bridge.gemini_sse import build_gemini_chunk, estimate_tokens, extract_lates
 
 from .config_helpers import _extract_conv_id
 from .formatters import context_guard_footer
-from .handoff import _build_preview_from_messages, perform_handoff
+from .handoff import _build_preview_from_messages, perform_handoff, restore_new_chat_preferences
 from .mcp_health import (
     get_mcp_link_status,
     is_mcp_auth_error_reply,
     is_mcp_disconnect_reply,
     mark_mcp_auth_expired,
+    mark_mcp_cold_for_new_chat,
     mark_mcp_disconnected,
     mark_mcp_warm,
 )
@@ -28,6 +29,20 @@ from .turn_engine import _resolve_prefix_decision, _should_apply_prefix, apply_p
 from .ws_sync import wait_dom_sync_idle
 
 logger = logging.getLogger("gemini_bridge")
+
+
+def _resolve_post_handoff_prefix(state: Any, cur_apply: bool, cur_reason: str) -> tuple[bool, str]:
+    """Re-evaluate MCP prefix on a fresh handed-off chat and carry over prior MCP mount."""
+    apply_p, reason = _resolve_prefix_decision(state, None)
+    if apply_p:
+        return True, reason or cur_reason
+    perm = str((state.config or {}).get("permission_mode") or "ask").lower()
+    prev_had = bool((state.session.last_handoff_meta or {}).get("prev_had_mcp"))
+    if prev_had and perm != "readonly":
+        st = get_mcp_link_status(state, probe_http=False).get("state")
+        if st not in {"offline", "auth_expired"}:
+            return True, "handoff_reattach"
+    return cur_apply, cur_reason
 
 
 def _get_exec_turn(state: Any):
@@ -104,11 +119,14 @@ async def stream_turn_chunks(
                 return
             state.session.reset()
             state.clear_pending_handoff()
+            mark_mcp_cold_for_new_chat(state, reason="new_conversation")
             ephemeral_started_fresh = True
             if isinstance(opened.get("tabId"), int) and opened.get("tabId") > 0:
                 pinned_tab_id = int(opened["tabId"])
             if opened.get("url"):
                 ext.url = str(opened["url"])
+            if "thinkingLevel" in opened or "activeModel" in opened:
+                await restore_new_chat_preferences(state, ext)
             await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
             if not directive.arg and not parsed.images:
                 yield build_gemini_chunk("Opened a fresh Gemini Web chat and reset session counters to 0.", finish_reason="STOP", model_version=model_alias)
@@ -141,7 +159,7 @@ async def stream_turn_chunks(
             brief = state.session.pending_handoff_brief
             state.clear_pending_handoff()
             prompt_to_send = f"[Session Handoff Brief]\n{brief}\n\n[User Request]\n{directive.arg}"
-            apply_prefix = _should_apply_prefix(state, None)
+            apply_prefix, auto_wake_reason = _resolve_post_handoff_prefix(state, False, "")
         else:
             if directive.command == "raw":
                 prompt_to_send, apply_prefix = directive.arg, False
@@ -201,6 +219,8 @@ async def stream_turn_chunks(
                 brief = state.session.pending_handoff_brief
                 state.clear_pending_handoff()
                 prompt_to_send = f"[Session Handoff Brief]\n{brief}\n\n[User Request]\n{prompt_to_send}"
+                if directive.command not in {"raw", "web"}:
+                    apply_prefix, auto_wake_reason = _resolve_post_handoff_prefix(state, apply_prefix, auto_wake_reason)
 
         await wait_dom_sync_idle(state, timeout_s=3.5)
         if auto_wake_reason:
