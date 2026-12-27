@@ -320,7 +320,9 @@ def render_image_to_halfblocks(
     """
     max_h = max(4, max_rows * 2)
 
-    if isinstance(preview_rgb, dict) and preview_rgb.get("rgbBase64"):
+    def _try_preview_rgb() -> Optional[Tuple[List[str], int, int]]:
+        if not (isinstance(preview_rgb, dict) and preview_rgb.get("rgbBase64")):
+            return None
         try:
             pw = int(preview_rgb.get("w") or 0)
             ph = int(preview_rgb.get("h") or 0)
@@ -332,7 +334,17 @@ def render_image_to_halfblocks(
                 small = _box_downsample_rgb(raw_rgb, pw, ph, tw, th)
                 return rgb_grid_to_halfblock_lines(small, tw, th), orig_w, orig_h
         except Exception:
-            pass
+            return None
+        return None
+
+    # Use Chrome's bicubic preview_rgb immediately when it already covers the requested resolution (or no local file exists).
+    if isinstance(preview_rgb, dict) and preview_rgb.get("rgbBase64"):
+        pw = int(preview_rgb.get("w") or 0)
+        ph = int(preview_rgb.get("h") or 0)
+        if path is None or not path.is_file() or (pw >= max_cols and ph >= max_h):
+            res_p = _try_preview_rgb()
+            if res_p is not None:
+                return res_p
 
     if path is None or not path.is_file():
         return [], 0, 0
@@ -345,7 +357,7 @@ def render_image_to_halfblocks(
     try:
         head = path.read_bytes()
     except Exception:
-        return [], 0, 0
+        return _try_preview_rgb() or ([], 0, 0)
 
     if head[:8] == b"\x89PNG\r\n\x1a\n":
         png_res = _decode_png_stdlib(head, bg_rgb)
@@ -354,6 +366,10 @@ def render_image_to_halfblocks(
             tw, th = _fit_pixel_grid(orig_w, orig_h, max_cols, max_h)
             small = _box_downsample_rgb(rgb_full, orig_w, orig_h, tw, th)
             return rgb_grid_to_halfblock_lines(small, tw, th), orig_w, orig_h
+
+    res_p = _try_preview_rgb()
+    if res_p is not None:
+        return res_p
 
     gdi_res = _decode_via_gdiplus(path, max_cols, max_h, bg_rgb)
     if gdi_res is not None:

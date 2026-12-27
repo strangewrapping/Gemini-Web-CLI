@@ -87,11 +87,14 @@ def test_image_and_file_cards_render_and_register_clickable_actions(tmp_path: Pa
     img_path.write_bytes(_make_png(12, 8, lambda _x, _y: (120, 80, 220, 255)))
     sess = _make_fake_sess("dark")
 
-    img_bid = emit_image_preview_card(sess, {"path": str(img_path), "alt": "销售趋势图", "size_bytes": img_path.stat().st_size})
+    img_bid = emit_image_preview_card(sess, {"path": str(img_path), "alt": ", 销售趋势图", "size_bytes": img_path.stat().st_size})
     assert img_bid.startswith("media_img_")
-    # Header row must register two clickable actions: [↗] open and [↓] save
+    # Header row registers 2 clickable actions ([↗], [↓]) and footer row registers 3 (expand, [↗] 看原图, [↓] 存至下载)
     action_lists = list(sess.transcript._line_actions.values())
     assert any(len(acts) == 2 for acts in action_lists)
+    assert any(len(acts) == 3 for acts in action_lists)
+    hdr_text = "\n".join("".join(txt for _, txt in ln) for ln in sess.transcript._logical_lines)
+    assert ", 销售趋势图" not in hdr_text and "销售趋势图" in hdr_text
 
     file_bid = emit_file_download_card(
         sess,
