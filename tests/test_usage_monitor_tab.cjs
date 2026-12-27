@@ -8,9 +8,10 @@ const ROOT = path.resolve(__dirname, '..');
 const USAGE_SRC = fs.readFileSync(path.join(ROOT, 'extension/src/background/bridge-ws-usage.js'), 'utf8');
 const WS_SRC = fs.readFileSync(path.join(ROOT, 'extension/src/background/bridge-ws.js'), 'utf8');
 
-function makeHarness(initialTabs, initialSession) {
+function makeHarness(initialTabs, initialSession, initialLocal) {
   const tabs = initialTabs.map((t) => Object.assign({}, t));
   const sessionStore = Object.assign({}, initialSession || {});
+  const localStore = Object.assign({ gemini_bridge_settings: { token: 'test_tok' } }, initialLocal || {});
   const createdTabs = [];
   const removedIds = [];
   const execCalls = [];
@@ -20,14 +21,22 @@ function makeHarness(initialTabs, initialSession) {
   const chrome = {
     runtime: {
       lastError: null,
-      getManifest: () => ({ version: '1.3.14' }),
+      getManifest: () => ({ version: '1.3.15' }),
       onMessage: { addListener() {} },
       onStartup: { addListener() {} },
       onInstalled: { addListener() {} },
     },
     alarms: { create() {}, onAlarm: { addListener() {} } },
     storage: {
-      local: { get: async () => ({ gemini_bridge_settings: { token: 'test_tok' } }), set: async () => {} },
+      local: {
+        get: async (keys) => {
+          const out = {};
+          for (const k of keys) if (k in localStore) out[k] = localStore[k];
+          return out;
+        },
+        set: async (obj) => { Object.assign(localStore, obj); },
+        remove: async (keys) => { for (const k of keys) delete localStore[k]; },
+      },
       session: {
         get: async (keys) => {
           const out = {};
@@ -46,7 +55,7 @@ function makeHarness(initialTabs, initialSession) {
         return Object.assign({}, found);
       },
       create: async (opts) => {
-        const t = { id: nextId++, url: opts.url, active: !!opts.active, status: 'complete' };
+        const t = { id: nextId++, url: opts.url, active: !!opts.active, pinned: !!opts.pinned, status: 'complete' };
         tabs.push(t);
         createdTabs.push(t);
         return Object.assign({}, t);
@@ -54,7 +63,10 @@ function makeHarness(initialTabs, initialSession) {
       reload: async () => {},
       update: async (id, patch) => {
         const found = tabs.find((t) => t.id === id);
-        if (found && patch.url) found.url = patch.url;
+        if (found) {
+          if (patch.url) found.url = patch.url;
+          if (typeof patch.pinned === 'boolean') found.pinned = patch.pinned;
+        }
         return found ? Object.assign({}, found) : null;
       },
       remove: async (id) => {
@@ -111,6 +123,7 @@ async function main() {
   assert.equal(u1.currentPct, 24);
   assert.equal(h1.createdTabs.length, 1);
   assert.equal(h1.createdTabs[0].active, false);
+  assert.equal(h1.createdTabs[0].pinned, true, 'monitor tab must be pinned');
   assert.match(h1.createdTabs[0].url, /#gwb_usage_monitor$/);
   assert.equal(h1.removedIds.length, 0, 'monitor tab must remain open after scrape');
   assert.deepEqual(h1.execCalls[0].args, [false]);
@@ -131,7 +144,20 @@ async function main() {
   assert.equal(h2.createdTabs.length, 0, 'must adopt existing monitor tab after SW restart');
   assert.deepEqual(h2.execCalls[0].args, [true]);
 
-  // 3) If user closes monitor tab, onRemoved clears cached ID and next scrape creates a single replacement.
+  // 3) If Angular strips #gwb_usage_monitor and session storage is wiped, pinned tab is STILL adopted.
+  const strippedTabs = [
+    { id: 10, url: 'https://gemini.google.com/app/conv123456', active: true, pinned: false },
+    { id: 100, url: 'https://gemini.google.com/app', active: false, pinned: true },
+  ];
+  const h3 = makeHarness(strippedTabs, {}, {});
+  const u3b = await h3.ctx.__GWB_WS__.scrapeOfficialUsage();
+  assert.equal(u3b.currentPct, 24);
+  assert.equal(h3.createdTabs.length, 0, 'must adopt pinned /app tab even after Angular strips URL hash');
+  assert.equal(h3.removedIds.length, 0);
+  const mainTab3 = await h3.ctx.__GWB_WS__.findGeminiTab(false);
+  assert.equal(mainTab3.id, 10, 'findGeminiTab must skip pinned usage monitor tab');
+
+  // 4) If user closes monitor tab, onRemoved clears cached ID and next scrape creates a single replacement.
   await h2.ctx.chrome.tabs.remove(100);
   const u4 = await h2.ctx.__GWB_WS__.scrapeOfficialUsage();
   assert.equal(u4.currentPct, 24);

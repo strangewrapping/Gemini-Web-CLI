@@ -121,6 +121,30 @@
       } catch (err) { showToast(err.message, true); }
     };
 
+    const btnPin = $('btnPinWindow');
+    if (btnPin) {
+      btnPin.onclick = async () => {
+        btnPin.disabled = true;
+        try {
+          const res = await api('/api/companion/pin', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'toggle' }),
+          });
+          if (res.ok) {
+            const pinned = !!res.pinned;
+            ctx.applyPinState(pinned);
+            showToast(pinned ? tr('toastPinned') : tr('toastUnpinned'));
+          } else {
+            showToast(res.error || 'Failed to pin window', true);
+          }
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          btnPin.disabled = false;
+        }
+      };
+    }
+
     $('btnLangToggle').onclick = () => {
       const nextLang = getState().lang === 'zh' ? 'en' : 'zh';
       setState({ lang: nextLang, langLocalOverrideUntil: Date.now() + 2500 });
