@@ -16,7 +16,7 @@ from typing import Any, Dict
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from bridge.features.updater import APP_VERSION as BRIDGE_VERSION, MIN_EXTENSION_VERSION, check_for_updates, is_extension_outdated
+from bridge.features.updater import MIN_EXTENSION_VERSION, is_extension_outdated
 from bridge.i18n import get_language, t
 
 from .browser_vis import _control_linux_browser_visibility, _control_macos_browser_visibility, _control_windows_browser_visibility
@@ -55,12 +55,6 @@ def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
             raise HTTPException(status_code=409, detail="Bridge is busy generating a turn.")
         _trigger_graceful_shutdown(state)
         return JSONResponse({"ok": True, "pid": os.getpid(), "shutting_down": True})
-
-    @app.get("/api/update/check")
-    async def api_update_check(force: bool = False) -> JSONResponse:
-        root = _srv_path("PROJECT_ROOT", state._default_root)
-        res = await asyncio.to_thread(check_for_updates, root, current_version=BRIDGE_VERSION, config=state.config, force=force)
-        return JSONResponse(res.to_dict())
 
     @app.post("/api/extension/reload")
     async def api_reload_extension() -> JSONResponse:

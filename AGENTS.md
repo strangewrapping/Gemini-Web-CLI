@@ -7,7 +7,7 @@
 - `bridge/cli.py` 与 `bridge/cli_*.py` — CLI 入口（`cli`）、主题（`cli_theme`）、命令补全（`cli_completer`）、Markdown/表格渲染（`cli_markdown`）、启动横幅（`cli_banner`）、经典回退模式（`cli_classic`）
 - `bridge/tui/` — 全屏 `prompt_toolkit` 终端界面（`app`、`session`、`bars`、`clipboard`、`code_cards`、`image_render`、`media_cards`、`commands`、`keybindings`、`poller`、`retheme`、`selection`、`stream_worker`、`turn_ui`、`transcript`）
 - `bridge/server.py` 与 `bridge/srv/` — FastAPI 桥接入口与子模块（`config_helpers`、`formatters`、`state`、`session_store`、`mcp_health`、`lease`、`handoff`、`turn_engine`、`slash_handlers`、`stream_core`、`stream_guarded`、`routes_llm`、`routes_api`、`routes_session`、`routes_media`、`ws_extension`、`ws_sync`、`browser_vis`）
-- `bridge/features/` — 扩展斜杠功能模块（`/cd`、`/mcp`、`/plan`、`/goal`、`/review`、`/rewind`、`/update`、`callback`）
+- `bridge/features/` — 扩展斜杠功能模块（`/cd`、`/mcp`、`/plan`、`/goal`、`/review`、`/rewind`、`/reload`、`callback`）
 - `bridge/protocols/openai_chat.py` — 本地 OpenAI `/v1/chat/completions` 与 `/v1/models` 协议适配器
 - `bridge/static/` — 伴生控制小窗前端（`/ui`）
 - `extension/src/` — MV3 后台服务（`background/bridge-ws*.js`）与模块化网页 DOM 引擎（`content/bridge/dom-*.js` + `content/bridge-dom.js`）

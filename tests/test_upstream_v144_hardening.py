@@ -13,15 +13,17 @@ from fastapi.testclient import TestClient
 
 from bridge import cli as cli_mod
 from bridge import server as srv
-from bridge.features.updater import APP_VERSION, GITHUB_REPO
+from bridge.features import updater as updater_mod
+from bridge.features.updater import APP_VERSION
 from bridge.srv import ws_extension as ws_ext_mod
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_version_and_repo_synced_to_private_fork() -> None:
+def test_version_synced_and_upstream_auto_updater_removed() -> None:
     assert APP_VERSION == "1.5.14"
-    assert GITHUB_REPO == "strangewrapping/Gemini-Web-CLI"
+    assert not hasattr(updater_mod, "check_for_updates")
+    assert not hasattr(updater_mod, "run_safe_update")
 
 
 def test_api_health_exposes_page_health_fields_and_health_changed_ws(monkeypatch) -> None:

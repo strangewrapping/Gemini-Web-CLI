@@ -21,7 +21,7 @@ from prompt_toolkit.styles import Style as PTStyle
 from rich.console import Console
 from rich.rule import Rule
 
-from bridge.features import APP_VERSION, FeatureRouter, start_background_update_check
+from bridge.features import APP_VERSION, FeatureRouter
 from bridge.i18n import available_languages, get_language, set_language, t
 
 from .cli_banner import print_banner, print_full_trace, print_help, show_trace_overlay
@@ -217,8 +217,6 @@ def run_classic_tui(cli_mod: Any, client: httpx.Client, base_url: str, token: st
     if cfg:
         set_language(get_language(cfg))
     print_banner(console, base_url, state_cache["data"])
-    start_background_update_check(cli_mod.PROJECT_ROOT, current_version=APP_VERSION, config=cfg)
-
     kb = KeyBindings()
 
     @kb.add("enter")

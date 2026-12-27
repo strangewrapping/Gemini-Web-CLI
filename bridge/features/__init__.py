@@ -46,15 +46,9 @@ from .router import FeatureRouter
 from .updater import (
     APP_VERSION,
     MIN_EXTENSION_VERSION,
-    UpdateActionResult,
-    UpdateCheckResult,
-    check_for_updates,
     is_extension_outdated,
     is_newer_version,
     parse_semver,
-    read_cached_update_status,
-    run_safe_update,
-    start_background_update_check,
 )
 
 def get_v11_slash_commands():
@@ -69,7 +63,6 @@ def get_v11_slash_commands():
         ("/memory", t("cmd.memory")),
         ("/commands", t("cmd.commands")),
         ("/reload", t("cmd.reload")),
-        ("/update", t("cmd.update")),
     ]
 
 
@@ -88,13 +81,10 @@ __all__ = [
     "MentionResult",
     "PlanState",
     "ProjectMemory",
-    "UpdateActionResult",
-    "UpdateCheckResult",
     "V11_SLASH_COMMANDS",
     "build_plan_execution_prompt",
     "build_plan_prompt",
     "build_review_prompt",
-    "check_for_updates",
     "collect_git_context",
     "create_checkpoint",
     "discover_custom_commands",
@@ -113,12 +103,9 @@ __all__ = [
     "pack_directory_context",
     "parse_goal_args",
     "parse_semver",
-    "read_cached_update_status",
     "restore_checkpoint",
     "run_goal_loop",
-    "run_safe_update",
     "run_verify_command",
     "save_goal_state",
-    "start_background_update_check",
     "wrap_prompt_with_memory",
 ]
