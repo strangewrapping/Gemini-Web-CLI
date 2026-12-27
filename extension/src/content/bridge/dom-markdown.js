@@ -268,10 +268,8 @@
   }
 
   function extractConversationTranscript() {
-    const userNodes = Array.from(document.querySelectorAll('user-query, .user-query-container, [data-test-id="user-query"]'))
-      .filter(function (el, idx, arr) { return !arr.some(function (other) { return other !== el && other.contains(el); }); });
-    const respNodes = D.getResponseContainers()
-      .filter(function (el, idx, arr) { return !arr.some(function (other) { return other !== el && other.contains(el); }); });
+    const userNodes = D.getUserQueryContainers ? D.getUserQueryContainers() : Array.from(document.querySelectorAll('user-query'));
+    const respNodes = D.getResponseContainers();
 
     const tagged = [];
     for (const u of userNodes) tagged.push({ role: 'user', el: u });

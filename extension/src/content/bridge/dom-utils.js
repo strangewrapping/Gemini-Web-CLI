@@ -148,18 +148,34 @@
     return false;
   }
 
+  function _dedupeOutermostNodes(nodes) {
+    const arr = Array.from(nodes || []);
+    if (arr.length <= 1) return arr;
+    return arr.filter(function (el) {
+      return !arr.some(function (other) {
+        return other !== el && typeof other.contains === 'function' && other.contains(el);
+      });
+    });
+  }
+
   function getResponseContainers() {
     const primary = Array.from(document.querySelectorAll('model-response, [data-test-id="model-response"]'));
-    if (primary.length) return primary;
-    return Array.from(document.querySelectorAll('.response-container, message-content, [data-model-response-turn-id]'));
+    if (primary.length) return _dedupeOutermostNodes(primary);
+    return _dedupeOutermostNodes(document.querySelectorAll('.response-container, message-content, [data-model-response-turn-id]'));
+  }
+
+  function getUserQueryContainers() {
+    const primary = Array.from(document.querySelectorAll('user-query'));
+    if (primary.length) return _dedupeOutermostNodes(primary);
+    return _dedupeOutermostNodes(document.querySelectorAll('.user-query-container, [data-test-id="user-query"]'));
   }
 
   function countExistingUserTurns() {
-    return document.querySelectorAll('user-query, .user-query-container, [data-test-id="user-query"]').length;
+    return getUserQueryContainers().length;
   }
 
   function estimateDomContext() {
-    const userNodes = document.querySelectorAll('user-query, .user-query-container, [data-test-id="user-query"]');
+    const userNodes = getUserQueryContainers();
     const respNodes = getResponseContainers();
     let inChars = 0;
     let outChars = 0;
@@ -272,6 +288,7 @@
     isStopButtonElement: isStopButtonElement,
     isStopButtonVisible: isStopButtonVisible,
     getResponseContainers: getResponseContainers,
+    getUserQueryContainers: getUserQueryContainers,
     countExistingUserTurns: countExistingUserTurns,
     estimateDomContext: estimateDomContext,
     hasActiveToolOrThinkingSpinner: hasActiveToolOrThinkingSpinner,

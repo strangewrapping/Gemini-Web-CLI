@@ -15,7 +15,10 @@ const {
   testHiddenWindowStopPreventsPrematureTurnDone,
   testApprovalWaitPausesDomTimeout,
 } = require('./test_dom_helpers.cjs');
-const { testMcpChipColdLoadRetryAndHiddenWindow } = require('./test_dom_mcp_chip.cjs');
+const {
+  testMcpChipColdLoadRetryAndHiddenWindow,
+  testEstimateDomContextDeduplicatesNestedUserQueries,
+} = require('./test_dom_mcp_chip.cjs');
 
 const source = loadBridgeDomSource();
 
@@ -413,6 +416,7 @@ async function testModeSwitchAndRollbackFailFast() {
   await testHiddenWindowStopPreventsPrematureTurnDone(source);
   await testApprovalWaitPausesDomTimeout(source);
   await testMcpChipColdLoadRetryAndHiddenWindow(source);
+  testEstimateDomContextDeduplicatesNestedUserQueries(source);
 })().catch((err) => {
   console.error(err);
   process.exit(1);

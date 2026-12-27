@@ -93,4 +93,47 @@ async function testMcpChipColdLoadRetryAndHiddenWindow(source) {
   assert.equal(events.some((e) => e.stage === 'chip_bound'), true);
 }
 
-module.exports = { testMcpChipColdLoadRetryAndHiddenWindow };
+function testEstimateDomContextDeduplicatesNestedUserQueries(source) {
+  const outer = makeElement('user-query');
+  const mid = makeElement('div');
+  mid.className = 'user-query-container';
+  const inner = makeElement('div');
+  inner.attrs['data-test-id'] = 'user-query';
+  const payloadText = 'A'.repeat(22000); // ~10,000 tokens
+  outer.innerText = payloadText;
+  outer.textContent = payloadText;
+  mid.innerText = payloadText;
+  mid.textContent = payloadText;
+  inner.innerText = payloadText;
+  inner.textContent = payloadText;
+  outer.contains = (el) => el === outer || el === mid || el === inner;
+  mid.contains = (el) => el === mid || el === inner;
+  inner.contains = (el) => el === inner;
+
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage() { return Promise.resolve(); } } },
+    window: { getComputedStyle: (el) => el.style },
+    document: {
+      body: makeElement('body'),
+      querySelectorAll(sel) {
+        if (sel === 'user-query') return [outer];
+        if (sel.includes('user-query')) return [outer, mid, inner];
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app/newchat1234', pathname: '/app/newchat1234' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    setTimeout, clearTimeout, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  const stats = context.__GWB_DOM__.estimateDomContext();
+  assert.equal(stats.turns, 1, 'nested user-query wrappers must count as 1 turn, not 3-4x');
+  assert.equal(stats.userTurns, 1);
+  assert.equal(stats.estInTokens, 10000, 'nested user-query text must not be summed multiple times');
+}
+
+module.exports = {
+  testMcpChipColdLoadRetryAndHiddenWindow,
+  testEstimateDomContextDeduplicatesNestedUserQueries,
+};
