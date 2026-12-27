@@ -273,9 +273,122 @@ async function testHiddenWindowMultiImageAttachDetection(source) {
   assert.equal(dropCalls, 0, 'must NOT fall through to drop (no 3x duplicate upload)');
 }
 
+async function testSandboxCodeWithoutActionBarWaitsAndLightboxAutoCloses(source) {
+  const events = [];
+  let listener = null;
+  let lightboxOpen = true;
+  let lightboxClosed = false;
+  let finishedBarVisible = false;
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.attrs['contenteditable'] = 'true';
+  const sendBtn = makeElement('button');
+  sendBtn.attrs['aria-label'] = '发送';
+
+  const lb = makeElement('image-viewer');
+  const lbImg = makeElement('img');
+  lbImg.src = 'blob:https://gemini.google.com/abc';
+  lbImg.currentSrc = lbImg.src;
+  const lbBack = makeElement('button');
+  lbBack.attrs['aria-label'] = '返回';
+  lbBack.click = () => { lightboxOpen = false; lightboxClosed = true; };
+  lb.querySelectorAll = (sel) => (sel === 'img' ? [lbImg] : []);
+  lb.querySelector = (sel) => (sel.includes('返回') ? lbBack : null);
+
+  const resp = makeElement('model-response');
+  const thoughtP = makeElement('p');
+  thoughtP.textContent = 'Designing pixel-art peek animations';
+  const codeBlock = makeElement('code-block');
+  const preEl = makeElement('pre');
+  preEl.textContent = 'import os\nprint("sandbox")';
+  codeBlock.querySelector = (sel) => (sel.includes('pre') ? preEl : null);
+  const msgContent = makeElement('message-content');
+  msgContent.parentElement = resp;
+  msgContent.childNodes = [codeBlock];
+  const thumbBtn = makeElement('button');
+  thumbBtn.attrs['aria-label'] = '很棒的回答';
+
+  resp.querySelectorAll = (sel) => {
+    if (sel.includes('message-content')) return [msgContent];
+    if (sel.includes('model-thoughts')) return [thoughtP];
+    if (sel.includes('thumb-up-button') || sel.includes('很棒的回答')) return finishedBarVisible ? [thumbBtn] : [];
+    return [];
+  };
+  resp.querySelector = (sel) => (sel.includes('model-thoughts') ? thoughtP : null);
+
+  let responses = [];
+  sendBtn.click = () => {
+    responses = [resp];
+    setTimeout(() => {
+      msgContent.childNodes = [codeBlock, { nodeType: 3, nodeValue: '\n最终结论已完成。' }];
+      finishedBarVisible = true;
+    }, 260);
+  };
+
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        sendMessage(msg) {
+          if (msg && msg.type === 'BRIDGE_EVENT') events.push(msg.event);
+          return Promise.resolve();
+        },
+      },
+    },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'delete') { editor.innerText = ''; editor.textContent = ''; return true; }
+        if (cmd === 'insertText') { editor.innerText += val; editor.textContent += val; return true; }
+        return false;
+      },
+      dispatchEvent() { return true; },
+      querySelectorAll(sel) {
+        if (sel.includes('image-viewer')) return lightboxOpen ? [lb] : [];
+        if (sel.includes('ql-editor')) return [editor];
+        if (sel.includes('发送')) return [sendBtn];
+        if (sel.includes('model-response')) return responses;
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app/5492fc4c1d97f960', pathname: '/app/5492fc4c1d97f960' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    MutationObserver: function MutationObserver() { this.observe = () => {}; this.disconnect = () => {}; },
+    setTimeout, clearTimeout, setInterval, clearInterval, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  listener({ type: 'BRIDGE_SEND_PROMPT', payload: { turnId: 'turn_sandbox_1', text: '现在呢', settleMs: 60 } }, {}, () => {});
+
+  // At 180ms (well past settleMs=60ms), sandbox code is present without finished action bar -> must NOT be TURN_DONE yet!
+  await new Promise((r) => setTimeout(r, 180));
+  assert.equal(lightboxClosed, true, 'stray image lightbox must be auto-closed before turn starts');
+  assert.equal(events.some((e) => e.type === 'TURN_DONE'), false, 'must NOT end turn prematurely while only sandbox code & thinking exist without action bar');
+
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && !events.some((e) => e.type === 'TURN_DONE')) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  const done = events.find((e) => e.type === 'TURN_DONE');
+  assert.ok(done, 'TURN_DONE must fire once finished action bar appears');
+  assert.ok(done.finalText.includes('最终结论已完成'));
+}
+
 module.exports = {
   testMcpChipColdLoadRetryAndHiddenWindow,
   testEstimateDomContextDeduplicatesNestedUserQueries,
   testAsyncAtomicPasteDoesNotDoubleInsert,
   testHiddenWindowMultiImageAttachDetection,
+  testSandboxCodeWithoutActionBarWaitsAndLightboxAutoCloses,
 };

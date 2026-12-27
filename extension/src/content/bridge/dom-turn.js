@@ -59,6 +59,11 @@
         if (turnState.cancelled) return;
       }
 
+      if (D.dismissImageLightboxIfOpen && D.dismissImageLightboxIfOpen()) {
+        await D.sleep(250);
+        if (turnState.cancelled) return;
+      }
+
       let editor = D.findEditor();
       if (!editor) {
         if (!turnState.cancelled) {

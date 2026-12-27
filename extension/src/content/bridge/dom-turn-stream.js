@@ -65,6 +65,11 @@
       function checkProgress() {
         if (finished || turnState.cancelled) return;
 
+        if (D.dismissImageLightboxIfOpen && D.dismissImageLightboxIfOpen()) {
+          lastChangeAt = Date.now();
+          return;
+        }
+
         const currentResps = D.getResponseContainers();
         if (!targetResp || !targetResp.isConnected) {
           if (currentResps.length > beforeRespCount || (currentResps.length && currentResps[currentResps.length - 1] !== lastBeforeResp)) {
@@ -244,17 +249,31 @@
             hasRunningToolCard = true;
           }
         });
-        const spinnerBlocksDone = spinning && idleMs < 15000;
+        const spinnerBlocksDone = spinning && idleMs < 120000;
+        const hasActionBar = !!(targetResp && D.hasResponseFinishedActionBar && D.hasResponseFinishedActionBar(targetResp));
         const isConfirmPromptOnly = !!(
           lastText && lastText.length < 480 &&
           (/let gemini use\s+\*\*/i.test(lastText) ||
             /要允许\s*gemini\s*使用/i.test(lastText) ||
             /^\s*思考完毕[\s\S]*?(?:gemini\s*(?:说|said)|已完成)\s*[:：]?\s*$/i.test(lastText))
         );
+        const trimmedText = String(lastText || '').trim();
+        const isCodeOnlyExecution = !!(
+          trimmedText && /^```[a-z0-9_+-]*\n[\s\S]*?\n```$/i.test(trimmedText)
+        );
+        const hasThoughtOrCodeUi = !!(
+          (lastThought && lastThought !== trimmedText) ||
+          (targetResp && targetResp.querySelector && targetResp.querySelector('model-thoughts, thinking-overlay, thought-chip'))
+        );
+        const effectiveSettleMs = hasActionBar
+          ? settleMs
+          : (isCodeOnlyExecution && hasThoughtOrCodeUi
+            ? Math.max(settleMs, 60000)
+            : (hasThoughtOrCodeUi ? Math.max(settleMs, 25000) : settleMs));
         const hasResponseContent = !!((lastText && !isConfirmPromptOnly) || (targetResp && targetResp.querySelector('img')));
 
         if (!stopVisible && activeCards.length === 0 && !hasRunningToolCard && !spinnerBlocksDone &&
-            sinceConfirmMs >= 6000 && (seenActivity || elapsed > 4000) && hasResponseContent && idleMs >= settleMs) {
+            sinceConfirmMs >= 6000 && (seenActivity || elapsed > 4000) && hasResponseContent && idleMs >= effectiveSettleMs) {
           finish(null, lastText);
         } else if (
           rollbackFailFastMs > 0 && !stopVisible && !spinning && activeCards.length === 0 &&

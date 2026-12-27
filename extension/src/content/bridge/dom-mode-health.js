@@ -250,7 +250,8 @@
       userTurnCount: D.countExistingUserTurns(),
       stopVisible: D.isStopButtonVisible(),
       activeCards: D.getVisibleConfirmationCards().length,
-      spinning: D.hasActiveToolOrThinkingSpinner(D.getResponseContainers().slice(-1)[0] || null)
+      spinning: D.hasActiveToolOrThinkingSpinner(D.getResponseContainers().slice(-1)[0] || null),
+      recentClicks: (root.__GWB_CLICK_LOG__ || []).slice(-15)
     };
     if (action === 'response') {
       const resps = D.getResponseContainers();
