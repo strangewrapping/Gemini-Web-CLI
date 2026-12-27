@@ -278,6 +278,36 @@
       }
       info.visibleButtons = seen;
     }
+    if (action === 'composer' && ed) {
+      const area = (ed.closest && (ed.closest('input-container') || ed.closest('input-area-v2, .input-area-container, form'))) || ed.parentElement;
+      const customTags = area
+        ? Array.from(area.querySelectorAll('*'))
+            .map(function (el) { return el.tagName.toLowerCase(); })
+            .filter(function (t, i, a) { return t.indexOf('-') !== -1 && a.indexOf(t) === i; })
+            .slice(0, 40)
+        : [];
+      const imgs = area
+        ? Array.from(area.querySelectorAll('img')).slice(0, 12).map(function (im) {
+            return {
+              srcHead: String(im.currentSrc || im.src || '').slice(0, 48),
+              cls: String(im.className || '').slice(0, 60),
+              parent: im.parentElement ? im.parentElement.tagName.toLowerCase() + '.' + String(im.parentElement.className || '').slice(0, 40) : '',
+              vis: D.isVisible(im),
+              cssVis: D.isCssVisible(im)
+            };
+          })
+        : [];
+      const btns = area
+        ? Array.from(area.querySelectorAll('button')).slice(0, 20).map(function (b) {
+            return { aria: String(b.getAttribute('aria-label') || '').slice(0, 60), cls: String(b.className || '').slice(0, 40), cssVis: D.isCssVisible(b) };
+          })
+        : [];
+      info.composerRoot = area ? (area.tagName.toLowerCase() + '.' + String(area.className || '').slice(0, 60)) : '';
+      info.composerCustomTags = customTags;
+      info.composerImgs = imgs;
+      info.composerBtns = btns;
+      info.composerFileInputs = document.querySelectorAll('input[type="file"]').length;
+    }
     if (action === 'models' && picker) {
       D.dispatchRealClick(picker);
       await D.sleep(500);

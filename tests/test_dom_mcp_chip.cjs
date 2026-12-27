@@ -219,8 +219,9 @@ async function testHiddenWindowMultiImageAttachDetection(source) {
       const count = (ev.clipboardData && ev.clipboardData.files && ev.clipboardData.files.length) || 0;
       for (let i = 0; i < count; i++) {
         const item = makeElement('uploader-file-preview');
-        // Hidden Chrome window: 0x0 rect, but CSS-visible!
+        // Hidden Chrome window: 0x0 rect AND paused CSS fade-in animation at opacity:0!
         item.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+        item.style.opacity = '0';
         previews.push(item);
       }
       previewContainer.contains = (el) => el === previewContainer || previews.includes(el);
