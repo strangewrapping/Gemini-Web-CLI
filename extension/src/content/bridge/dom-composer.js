@@ -233,21 +233,22 @@
   }
 
   function getComposerArea(editor) {
-    return (editor && editor.closest && editor.closest('input-area-v2, .input-area-container, form'))
-      || document.querySelector('input-area-v2, .input-area-container')
+    return (editor && editor.closest && (editor.closest('input-container') || editor.closest('input-area-v2, .input-area-container, form')))
+      || document.querySelector('input-container, input-area-v2, .input-area-container')
       || document;
   }
 
   function countAttachmentPreviews(editor) {
     const area = getComposerArea(editor);
     const selector = [
-      'uploader-file-preview', 'uploader-file-preview-container', '.file-preview', '.image-preview',
+      'uploader-file-preview', 'file-preview-chip', '.file-preview', '.image-preview',
       '.attachment-preview', '.attachment-chip', '[data-test-id="file-preview"]', '[data-test-id="file-chip"]',
-      '[data-test-id*="attachment"]', 'button[aria-label*="Remove file" i]', 'button[aria-label*="移除"]',
+      '[data-test-id*="attachment"]', 'button[aria-label*="Remove file" i]', 'button[aria-label*="Remove image" i]',
+      'button[aria-label*="移除文件"]', 'button[aria-label*="移除图片"]', 'button[aria-label*="移除"]',
       'button[aria-label*="删除附件"]', 'img[src^="blob:"]', 'img[src^="data:"]', 'video[src^="blob:"]',
       'video[src^="data:"]', '.file-chip'
     ].join(', ');
-    const raw = Array.from(area.querySelectorAll(selector)).filter(function (el) { return D.isVisible(el); });
+    const raw = Array.from(area.querySelectorAll(selector)).filter(function (el) { return D.isCssVisible(el); });
     let count = 0;
     for (const el of raw) {
       let nested = false;
@@ -275,7 +276,7 @@
   function hasUploadSpinner(editor) {
     const area = getComposerArea(editor);
     for (const sp of area.querySelectorAll('mat-progress-spinner, mat-progress-bar, [role="progressbar"], .uploading')) {
-      if (D.isVisible(sp)) return true;
+      if (D.isCssVisible(sp)) return true;
     }
     return false;
   }

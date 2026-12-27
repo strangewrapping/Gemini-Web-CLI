@@ -196,8 +196,85 @@ async function testAsyncAtomicPasteDoesNotDoubleInsert(source) {
   assert.equal(editor.innerText, longPrompt, 'prompt must be inserted exactly once');
 }
 
+async function testHiddenWindowMultiImageAttachDetection(source) {
+  let pasteCalls = 0;
+  let fileInputCalls = 0;
+  let dropCalls = 0;
+  const previews = [];
+
+  const area = makeElement('input-container');
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.closest = (sel) => (sel.includes('input-container') ? area : null);
+
+  const fileInput = makeElement('input');
+  fileInput.dispatchEvent = () => { fileInputCalls++; return true; };
+
+  const previewContainer = makeElement('uploader-file-preview-container');
+  previewContainer.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+
+  editor.dispatchEvent = (ev) => {
+    if (ev && ev.type === 'paste') {
+      pasteCalls++;
+      const count = (ev.clipboardData && ev.clipboardData.files && ev.clipboardData.files.length) || 0;
+      for (let i = 0; i < count; i++) {
+        const item = makeElement('uploader-file-preview');
+        // Hidden Chrome window: 0x0 rect, but CSS-visible!
+        item.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+        previews.push(item);
+      }
+      previewContainer.contains = (el) => el === previewContainer || previews.includes(el);
+    }
+    return true;
+  };
+  area.dispatchEvent = (ev) => {
+    if (ev && ev.type === 'drop') dropCalls++;
+    return true;
+  };
+  area.querySelectorAll = (sel) => {
+    if (sel.includes('input[type="file"]')) return [fileInput];
+    if (sel.includes('uploader-file-preview')) return previews.slice();
+    return [];
+  };
+
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage() { return Promise.resolve(); } } },
+    window: { getComputedStyle: (el) => el.style },
+    document: { body: makeElement('body'), querySelectorAll: () => [], querySelector: () => null },
+    DataTransfer: function DataTransfer() {
+      const files = [];
+      this.files = files;
+      this.items = { add: (f) => files.push(f) };
+    },
+    File: function File(parts, name, opts) { this.parts = parts; this.name = name; this.type = (opts && opts.type) || ''; },
+    ClipboardEvent: function ClipboardEvent(t, opts) { this.type = t; this.clipboardData = opts && opts.clipboardData; },
+    DragEvent: function DragEvent(t, opts) { this.type = t; this.dataTransfer = opts && opts.dataTransfer; },
+    Event: function Event(t) { this.type = t; },
+    atob: (b64) => Buffer.from(b64, 'base64').toString('binary'),
+    Uint8Array,
+    location: { href: 'https://gemini.google.com/app', pathname: '/app' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    setTimeout, clearTimeout, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  const ok = await context.__GWB_DOM__.attachImages(
+    editor,
+    [
+      { mimeType: 'image/png', filename: 'a.png', dataBase64: 'iVBORw0KGgo=' },
+      { mimeType: 'image/png', filename: 'b.png', dataBase64: 'iVBORw0KGgo=' },
+    ],
+    'turn_img_hidden_1',
+    null,
+  );
+  assert.equal(ok, true, '2 images in hidden 0x0 Chrome window must be detected as attached');
+  assert.equal(pasteCalls, 1, 'must succeed on first paste without retrying');
+  assert.equal(fileInputCalls, 0, 'must NOT fall through to file input (no 2x duplicate upload)');
+  assert.equal(dropCalls, 0, 'must NOT fall through to drop (no 3x duplicate upload)');
+}
+
 module.exports = {
   testMcpChipColdLoadRetryAndHiddenWindow,
   testEstimateDomContextDeduplicatesNestedUserQueries,
   testAsyncAtomicPasteDoesNotDoubleInsert,
+  testHiddenWindowMultiImageAttachDetection,
 };

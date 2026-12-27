@@ -92,13 +92,15 @@
       '[contenteditable="true"][aria-label*="Gemini" i]',
       '[contenteditable="true"][aria-label*="输入" i]'
     ];
+    let cssFallback = null;
     for (const sel of selectors) {
       const list = document.querySelectorAll(sel);
       for (const el of list) {
         if (isVisible(el)) return el;
+        if (!cssFallback && isCssVisible(el)) cssFallback = el;
       }
     }
-    return null;
+    return cssFallback;
   }
 
   function isStopButtonElement(el) {
@@ -125,16 +127,17 @@
       'button[data-test-id="send-button"]',
       '.send-button-container button'
     ];
+    let cssFallback = null;
     for (const sel of selectors) {
       const list = document.querySelectorAll(sel);
       for (const btn of list) {
-        if (!isVisible(btn)) continue;
         if (isStopButtonElement(btn)) continue;
         if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-        return btn;
+        if (isVisible(btn)) return btn;
+        if (!cssFallback && isCssVisible(btn)) cssFallback = btn;
       }
     }
-    return null;
+    return cssFallback;
   }
 
   function isStopButtonVisible() {
