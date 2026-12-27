@@ -25,8 +25,8 @@
         if (typeof bmp.close === 'function') bmp.close();
         return null;
       }
-      const maxW = 72;
-      const maxH = 52;
+      const maxW = 160;
+      const maxH = 104;
       const scale = Math.min(maxW / origW, maxH / origH, 1.0);
       const tw = Math.max(4, Math.round(origW * scale));
       let th = Math.max(2, Math.round(origH * scale));

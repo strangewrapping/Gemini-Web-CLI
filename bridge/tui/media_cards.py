@@ -16,29 +16,19 @@ from .image_render import render_image_to_halfblocks
 from .retheme import fit_ansi_to_width
 
 _FILE_ICON_THEMES: Dict[str, Tuple[str, str, str, str]] = {
-    # ext -> (2-char badge, type label zh, type label en, ansi fg rgb dark/light)
     ".pdf": ("PD", "PDF 文档", "PDF Document", "239;68;68"),
-    ".ppt": ("PP", "PPT 演示文稿", "PowerPoint", "249;115;22"),
-    ".pptx": ("PP", "PPTX 演示文稿", "PowerPoint", "249;115;22"),
-    ".doc": ("WD", "Word 文档", "Word Document", "59;130;246"),
-    ".docx": ("WD", "Word 文档", "Word Document", "59;130;246"),
+    ".ppt": ("PP", "PPT 演示文稿", "PowerPoint", "249;115;22"), ".pptx": ("PP", "PPTX 演示文稿", "PowerPoint", "249;115;22"),
+    ".doc": ("WD", "Word 文档", "Word Document", "59;130;246"), ".docx": ("WD", "Word 文档", "Word Document", "59;130;246"),
     ".rtf": ("RT", "RTF 文档", "Rich Text", "59;130;246"),
-    ".xls": ("XL", "Excel 表格", "Spreadsheet", "16;185;129"),
-    ".xlsx": ("XL", "Excel 表格", "Spreadsheet", "16;185;129"),
+    ".xls": ("XL", "Excel 表格", "Spreadsheet", "16;185;129"), ".xlsx": ("XL", "Excel 表格", "Spreadsheet", "16;185;129"),
     ".csv": ("CS", "CSV 数据表", "CSV Table", "16;185;129"),
-    ".zip": ("ZP", "ZIP 压缩包", "ZIP Archive", "234;179;8"),
-    ".7z": ("7Z", "7Z 压缩包", "7Z Archive", "234;179;8"),
-    ".rar": ("RR", "RAR 压缩包", "RAR Archive", "234;179;8"),
-    ".tar": ("TR", "TAR 归档包", "TAR Archive", "234;179;8"),
-    ".gz": ("GZ", "GZ 压缩包", "GZIP Archive", "234;179;8"),
-    ".tgz": ("TG", "TGZ 归档包", "TGZ Archive", "234;179;8"),
-    ".mp4": ("MV", "MP4 视频", "MP4 Video", "168;85;247"),
-    ".webm": ("MV", "WebM 视频", "WebM Video", "168;85;247"),
-    ".mp3": ("AU", "MP3 音频", "MP3 Audio", "236;72;153"),
-    ".wav": ("AU", "WAV 音频", "WAV Audio", "236;72;153"),
+    ".zip": ("ZP", "ZIP 压缩包", "ZIP Archive", "234;179;8"), ".7z": ("7Z", "7Z 压缩包", "7Z Archive", "234;179;8"),
+    ".rar": ("RR", "RAR 压缩包", "RAR Archive", "234;179;8"), ".tar": ("TR", "TAR 归档包", "TAR Archive", "234;179;8"),
+    ".gz": ("GZ", "GZ 压缩包", "GZIP Archive", "234;179;8"), ".tgz": ("TG", "TGZ 归档包", "TGZ Archive", "234;179;8"),
+    ".mp4": ("MV", "MP4 视频", "MP4 Video", "168;85;247"), ".webm": ("MV", "WebM 视频", "WebM Video", "168;85;247"),
+    ".mp3": ("AU", "MP3 音频", "MP3 Audio", "236;72;153"), ".wav": ("AU", "WAV 音频", "WAV Audio", "236;72;153"),
     ".epub": ("BK", "EPUB 电子书", "EPUB Book", "14;165;233"),
-    ".json": ("JS", "JSON 数据", "JSON File", "6;182;212"),
-    ".md": ("MD", "Markdown 文档", "Markdown", "6;182;212"),
+    ".json": ("JS", "JSON 数据", "JSON File", "6;182;212"), ".md": ("MD", "Markdown 文档", "Markdown", "6;182;212"),
     ".txt": ("TX", "文本文件", "Text File", "100;116;139"),
 }
 
@@ -118,7 +108,7 @@ def emit_image_preview_card(sess: Any, item: Dict[str, Any]) -> str:
     block_id = f"media_img_{uuid.uuid4().hex[:8]}"
     path_str = str(item.get("path") or "")
     file_path = Path(path_str) if path_str else None
-    alt = str(item.get("alt") or (file_path.name if file_path else "Generated Image")).strip()
+    alt = str(item.get("alt") or (file_path.name if file_path else "Generated Image")).strip().lstrip(",，、·:： ") or (file_path.name if file_path else "AI 生成")
     size_bytes = int(item.get("size_bytes") or (file_path.stat().st_size if file_path and file_path.is_file() else 0))
     preview_rgb = item.get("preview_rgb") if isinstance(item.get("preview_rgb"), dict) else None
 
@@ -138,12 +128,12 @@ def emit_image_preview_card(sess: Any, item: Dict[str, Any]) -> str:
         is_en = get_language() == "en"
         pal = _card_palette(is_light)
         term_w = max(56, sess.transcript.last_width - 4)
-        box_w = min(term_w, 86 if card_state["expanded"] else 62)
+        box_w = min(term_w, 136 if card_state["expanded"] else 90)
         inner_w = max(36, box_w - 2)
         content_w = inner_w - 2
 
-        max_cols = min(content_w - 2, 78 if card_state["expanded"] else 48)
-        max_rows = 26 if card_state["expanded"] else 14
+        max_cols = min(content_w - 2, 128 if card_state["expanded"] else 82)
+        max_rows = 42 if card_state["expanded"] else 24
         ck = (is_light, max_cols, max_rows)
         if card_state["cache_key"] != ck:
             p_lines, ow, oh = render_image_to_halfblocks(
@@ -208,21 +198,26 @@ def emit_image_preview_card(sess: Any, item: Dict[str, Any]) -> str:
             fitted = fit_ansi_to_width(fallback_msg, content_w, pal["bg"], pal["meta"])
             out_lines.append(f"{pal['b_fg']}│\033[0m{pal['bg']} {fitted} \033[0m{pal['b_fg']}│\033[0m")
 
-        toggle_lbl = (
-            ("▴ Collapse" if card_state["expanded"] else "▾ Expand")
-            if is_en
-            else ("▴ 收起预览" if card_state["expanded"] else "▾ 放大预览")
-        )
-        hint_tail = (
-            f"  ·  Saved → {Path(card_state['saved_path']).name}"
-            if card_state["saved_path"]
-            else ("  ·  [↗] Open  [↓] Save" if is_en else "  ·  [↗] 看原图  [↓] 存至下载")
-        )
-        foot_ansi = f"{pal['btn']}{toggle_lbl}{pal['meta']}{hint_tail}"
+        toggle_lbl = ("▴ Collapse" if card_state["expanded"] else "▾ Expand") if is_en else ("▴ 收起预览" if card_state["expanded"] else "▾ 放大预览")
+        sep1 = "  ·  "
+        t_w = _disp_width(toggle_lbl)
+        foot_acts: List[Tuple[int, int, Callable[[], None]]] = [(2, 3 + t_w, _do_toggle)]
+        c_pos = 3 + t_w + _disp_width(sep1)
+        if card_state["saved_path"]:
+            f_open = f"[↗] {Path(card_state['saved_path']).name}"
+            foot_ansi = f"{pal['btn']}{toggle_lbl}{pal['meta']}{sep1}{pal['btn_ok']}{f_open}"
+            foot_acts.append((c_pos - 1, c_pos + _disp_width(f_open), _do_open))
+        else:
+            f_open = "[↗] Open" if is_en else "[↗] 看原图"
+            f_save = "[↓] Save" if is_en else "[↓] 存至下载"
+            foot_ansi = f"{pal['btn']}{toggle_lbl}{pal['meta']}{sep1}{pal['btn']}{f_open}  {dl_sgr}{f_save}"
+            o1 = c_pos + _disp_width(f_open) - 1
+            s0 = o1 + 3
+            foot_acts.extend([(c_pos - 1, o1 + 1, _do_open), (s0 - 1, s0 + _disp_width(f_save), _do_download)])
         foot_fitted = fit_ansi_to_width(" " + foot_ansi, content_w, pal["bg"], pal["meta"])
         foot_idx = len(out_lines)
         out_lines.append(f"{pal['b_fg']}│\033[0m{pal['bg']} {foot_fitted} \033[0m{pal['b_fg']}│\033[0m")
-        rel_actions[foot_idx] = [(1, 3 + _disp_width(toggle_lbl), _do_toggle)]
+        rel_actions[foot_idx] = foot_acts
         out_lines.append(bot_b)
 
         sess.transcript.upsert_block(block_id, out_lines, rel_actions)
