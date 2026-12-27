@@ -169,12 +169,20 @@ def build_workspace_bar(sess: Any) -> StyleAndTextTuples:
         with sess.queue_lock:
             q_cnt = len(sess.pending_queue)
         if aborting:
-            lbl_a = "Redirecting… " if steering else ("Aborting… " if is_en else "正在打断… ")
+            lbl_a = ("Redirecting… " if is_en else "正在插话改向… ") if steering else ("Aborting… " if is_en else "正在打断… ")
             right = [(f"bold {pal['accent']}", f"{st_ch} {lbl_a}")]
         elif confirming:
             right = [(f"bold {pal['accent']}", "⚠  Press Esc/Ctrl+C again to abort " if is_en else "⚠  再按一次 Esc/Ctrl+C 确认打断 ")]
         else:
-            lbl = f"{phase} ({elapsed}s)"
+            zh_phase_map = {
+                "Thinking": "思考中",
+                "Generating": "生成中",
+                "Working": "处理中",
+                "Reconnecting": "重连中",
+                "Tool": "调用工具",
+            }
+            phase_disp = phase if is_en else zh_phase_map.get(phase, phase)
+            lbl = f"{phase_disp} ({elapsed}s)"
             right = [(f"bold {st_col}", st_ch), (pal["text"], f" {lbl}")]
             if q_cnt > 0:
                 right.append((f"bold {pal['cyan']}", f" · Queued {q_cnt}" if is_en else f" · 排队 {q_cnt}"))
@@ -193,7 +201,7 @@ def build_workspace_bar(sess: Any) -> StyleAndTextTuples:
         and sess.input_buffer is not None
         and sess.paste.last_collapsed["chip"] in sess.input_buffer.text
     ):
-        right = [(pal["muted"], "paste again to expand (再次粘贴可展开全文) ")]
+        right = [(pal["muted"], "paste again to expand " if get_language() == "en" else "再次粘贴可展开全文 ")]
     else:
         hint = get_inline_hint_text(sess)
         if hint:
