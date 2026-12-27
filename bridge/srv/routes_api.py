@@ -23,6 +23,7 @@ from .browser_vis import _control_linux_browser_visibility, _control_macos_brows
 from .config_helpers import persist_config as save_config
 from .lease import _trigger_graceful_shutdown
 from .state import SessionMetrics
+from .ws_extension import build_health_payload
 
 logger = logging.getLogger("gemini_bridge")
 
@@ -36,11 +37,7 @@ def _srv_path(attr: str, fallback: Path) -> Path:
 def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
     @app.get("/api/health")
     async def api_health() -> JSONResponse:
-        return JSONResponse({
-            "ok": True, "pid": os.getpid(), "version": BRIDGE_VERSION, "min_extension_version": MIN_EXTENSION_VERSION,
-            "extension_connected": state.get_active_extension() is not None, "active_profile": state.active_profile_id(),
-            "uptime_s": int(time.time() - state.started_at), "busy": state.turn_lock.locked(), "lock_owner": state.turn_lock_owner,
-        })
+        return JSONResponse(build_health_payload(state))
 
     @app.post("/api/shutdown")
     async def api_shutdown(request: Request) -> JSONResponse:

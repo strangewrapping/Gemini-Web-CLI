@@ -122,6 +122,7 @@ def stream_plain(client: httpx.Client, base_url: str, token: str, prompt: str, *
     payload = {"contents": [{"role": "user", "parts": [{"text": expanded.prompt}]}]}
     answer_chunks: list[str] = []
     thought_chunks: list[str] = []
+    bridge_error: Optional[Dict[str, Any]] = None
     try:
         with client.stream("POST", url, headers=headers, json=payload, timeout=None) as resp:
             if resp.status_code != 200:
@@ -138,6 +139,8 @@ def stream_plain(client: httpx.Client, base_url: str, token: str, prompt: str, *
                     frame = json.loads(line[6:])
                 except Exception:
                     continue
+                if isinstance(frame.get("bridgeError"), dict):
+                    bridge_error = frame["bridgeError"]
                 for cand in frame.get("candidates") or []:
                     for part in (cand.get("content") or {}).get("parts") or []:
                         txt = part.get("text")
@@ -150,8 +153,26 @@ def stream_plain(client: httpx.Client, base_url: str, token: str, prompt: str, *
                             if not json_output:
                                 sys.stdout.write(txt)
                                 sys.stdout.flush()
+        full_answer = "".join(answer_chunks)
+        if bridge_error is not None:
+            if json_output:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "error": str(bridge_error.get("error") or bridge_error.get("code") or "bridge_error"),
+                            "code": str(bridge_error.get("code") or "bridge_error"),
+                            "answer": full_answer,
+                            "thoughts": "".join(thought_chunks),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                print()
+            return 1
         if json_output:
-            print(json.dumps({"ok": True, "answer": "".join(answer_chunks), "thoughts": "".join(thought_chunks)}, ensure_ascii=False))
+            print(json.dumps({"ok": True, "answer": full_answer, "thoughts": "".join(thought_chunks)}, ensure_ascii=False))
         else:
             print()
         return 0

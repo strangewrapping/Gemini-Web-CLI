@@ -5,14 +5,24 @@
   'use strict';
 
   const D = root.__GWB_DOM__ = root.__GWB_DOM__ || {};
+  const PAGE_BOOT_TS = Date.now();
+  let seenSidebarConvOnce = false;
+  let lastHealthSig = '';
 
   function findChatModeButtons() {
     const out = { chat: null, task: null };
+    const excludedContainer = 'nav, aside, bard-sidenav, [role="navigation"], model-response, user-query, message-content, .response-container, [data-model-response-turn-id]';
     const candidates = document.querySelectorAll(
       'button, a, label, mat-button-toggle, [role="tab"], [role="radio"], [role="button"], [tabindex="0"], span, div'
     );
     for (const el of candidates) {
       if (!D.isVisible(el)) continue;
+      if (el.closest && el.closest(excludedContainer)) continue;
+      const anchor = el.tagName === 'A' ? el : (el.closest ? el.closest('a[href]') : null);
+      if (anchor) {
+        const href = String(anchor.getAttribute('href') || '');
+        if (/\/(?:u\/\d+\/)?app\/[a-zA-Z0-9_-]{6,}/i.test(href)) continue;
+      }
       const r = el.getBoundingClientRect();
       if (r.width < 20 || r.width > 220 || r.height < 16 || r.height > 76) continue;
       const clone = el.cloneNode(true);
@@ -83,11 +93,63 @@
     return { ok: true, chatMode: want === 'task' ? 'Task' : 'Chat' };
   }
 
-  function detectPageHealthIssues() {
+  function inspectSidebarHealth(opts) {
+    try {
+      const now = (opts && typeof opts.now === 'number') ? opts.now : Date.now();
+      const graceMs = (opts && typeof opts.graceMs === 'number') ? opts.graceMs : 8000;
+      if (now - PAGE_BOOT_TS < graceMs) return { healthy: true, reason: '', detail: '' };
+      if (D.state && D.state.activeTurn && !D.state.activeTurn.cancelled) return { healthy: true, reason: '', detail: '' };
+
+      const sidenav = document.querySelector('bard-sidenav, side-navigation-v2, nav[aria-label], aside');
+      if (!sidenav || !D.isCssVisible(sidenav)) return { healthy: true, reason: '', detail: '' };
+      const ariaExp = sidenav.getAttribute && sidenav.getAttribute('aria-expanded');
+      if (ariaExp === 'false') return { healthy: true, reason: '', detail: '' };
+      const cls = String(sidenav.className || '').toLowerCase();
+      if (/(?:collapsed|closed|mini-nav|rail-only)/.test(cls)) return { healthy: true, reason: '', detail: '' };
+
+      const convItems = sidenav.querySelectorAll('a[href*="/app/"], [data-test-id="conversation"], .conversation, .conversation-item');
+      let visibleConvs = 0;
+      for (const c of convItems) {
+        if (D.isCssVisible(c)) visibleConvs += 1;
+      }
+      if (visibleConvs > 0) {
+        seenSidebarConvOnce = true;
+        return { healthy: true, reason: '', detail: '' };
+      }
+
+      // Skip while sidebar is actively loading or when the Recent/Chats section itself is collapsed
+      for (const sp of sidenav.querySelectorAll('mat-progress-spinner, mat-progress-bar, [role="progressbar"], .shimmer, [aria-busy="true"]')) {
+        if (D.isCssVisible(sp)) return { healthy: true, reason: '', detail: '' };
+      }
+      for (const secToggle of sidenav.querySelectorAll('button[aria-expanded="false"], [role="button"][aria-expanded="false"]')) {
+        const lbl = D.normText(secToggle.textContent || secToggle.getAttribute('aria-label') || '');
+        if (/(?:recent|chats|conversations|最近|对话|全部|历史)/i.test(lbl)) {
+          return { healthy: true, reason: '', detail: '' };
+        }
+      }
+
+      const navTxt = D.normText(sidenav.innerText || sidenav.textContent || '');
+      if (/(?:couldn't load|failed to load|unable to load|network error|try again|加载失败|无法加载|网络错误|请重试)/i.test(navTxt)) {
+        return { healthy: false, reason: 'sidebar_disconnected', detail: navTxt.slice(0, 120) };
+      }
+      if (seenSidebarConvOnce && D.findEditor && D.findEditor()) {
+        return { healthy: false, reason: 'sidebar_disconnected', detail: 'Sidebar conversation list became empty while composer remained mounted.' };
+      }
+    } catch (_e) {
+      return { healthy: true, reason: '', detail: '' };
+    }
+    return { healthy: true, reason: '', detail: '' };
+  }
+
+  function detectPageHealthIssues(opts) {
     try {
       const host = (location && location.hostname ? String(location.hostname) : '').toLowerCase();
       if (host && host !== 'gemini.google.com') {
         return { healthy: false, reason: 'auth_redirect', detail: location.href || host };
+      }
+      const pathname = (location && location.pathname ? String(location.pathname) : '');
+      if (host === 'gemini.google.com' && pathname && !/^\/(?:u\/\d+\/)?(?:app|gem)(?:\/|$)/i.test(pathname)) {
+        return { healthy: false, reason: 'not_on_app_page', detail: location.href || pathname };
       }
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return { healthy: false, reason: 'browser_offline', detail: 'navigator.onLine is false' };
@@ -129,10 +191,42 @@
       if (explicitHit) return explicitHit;
       const alertHit = scanPageLevelErrors('[role="alert"], [role="alertdialog"], .mat-mdc-snack-bar-label, .mat-mdc-snack-bar-container, snack-bar-container');
       if (alertHit) return alertHit;
+      const sideHealth = inspectSidebarHealth(opts);
+      if (sideHealth && !sideHealth.healthy) return sideHealth;
     } catch (_e) {
       return { healthy: true, reason: '', detail: '' };
     }
     return { healthy: true, reason: '', detail: '' };
+  }
+
+  function checkAndPushHealthChange() {
+    if (/#gwb_usage_monitor\b/i.test(String((typeof location !== 'undefined' && location.href) || '')) || root.__GWB_USAGE_MONITOR_TAB__) {
+      return;
+    }
+    const h = detectPageHealthIssues();
+    const sig = (h.healthy ? '1' : '0') + '|' + (h.reason || '') + '|' + (h.detail || '').slice(0, 60);
+    if (!lastHealthSig) {
+      lastHealthSig = sig;
+      return;
+    }
+    if (sig !== lastHealthSig) {
+      lastHealthSig = sig;
+      if (typeof D.sendBridgeEvent === 'function') {
+        D.sendBridgeEvent({
+          type: 'HEALTH_CHANGED',
+          url: (typeof location !== 'undefined' && location.href) || '',
+          editorReady: !!(D.findEditor && D.findEditor()),
+          pageHealthy: !!h.healthy,
+          pageIssue: h.reason || '',
+          pageIssueDetail: h.detail || ''
+        });
+      }
+    }
+  }
+
+  if (typeof setInterval === 'function' && typeof document !== 'undefined') {
+    const _ht = setInterval(checkAndPushHealthChange, 15000);
+    if (_ht && typeof _ht.unref === 'function') _ht.unref();
   }
 
   async function inspectDom(action) {
@@ -199,7 +293,9 @@
     findChatModeButtons: findChatModeButtons,
     getActiveChatMode: getActiveChatMode,
     switchChatMode: switchChatMode,
+    inspectSidebarHealth: inspectSidebarHealth,
     detectPageHealthIssues: detectPageHealthIssues,
+    checkAndPushHealthChange: checkAndPushHealthChange,
     inspectDom: inspectDom
   });
 })(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -41,6 +41,16 @@
     sel.addRange(range);
 
     const lines = str.split('\n');
+    const useAtomicPasteFirst = lines.length > 3 || str.length > 300;
+    if (useAtomicPasteFirst) {
+      try {
+        const dtAtomic = new DataTransfer();
+        dtAtomic.setData('text/plain', str);
+        editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dtAtomic }));
+      } catch (e) { /* fall back to execCommand */ }
+      if (hasGrowth()) return;
+    }
+
     for (let i = 0; i < lines.length; i++) {
       if (lines[i]) document.execCommand('insertText', false, lines[i]);
       if (i < lines.length - 1) {
@@ -51,7 +61,7 @@
       }
     }
 
-    if (!hasGrowth()) {
+    if (!hasGrowth() && !useAtomicPasteFirst) {
       try {
         const dt = new DataTransfer();
         dt.setData('text/plain', str);

@@ -139,6 +139,9 @@ async def run_directed_callback(
         if ext is None:
             return JSONResponse({"ok": False, "error": "offline"}, status_code=503)
         if not getattr(ext, "page_healthy", True):
+            from bridge.srv.ws_extension import recheck_extension_page_health
+            await recheck_extension_page_health(state, ext, timeout_s=3.5)
+        if not getattr(ext, "page_healthy", True):
             issue = str(getattr(ext, "page_issue", "") or "unhealthy")
             detail = str(getattr(ext, "page_issue_detail", "") or "")
             return JSONResponse({"ok": False, "error": f"page_unhealthy:{issue}", "page_issue": issue, "page_issue_detail": detail}, status_code=503)
