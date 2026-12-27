@@ -20,6 +20,7 @@ const {
   testEstimateDomContextDeduplicatesNestedUserQueries,
   testAsyncAtomicPasteDoesNotDoubleInsert,
   testHiddenWindowMultiImageAttachDetection,
+  testSandboxCodeWithoutActionBarWaitsAndLightboxAutoCloses,
 } = require('./test_dom_mcp_chip.cjs');
 
 const source = loadBridgeDomSource();
@@ -421,6 +422,7 @@ async function testModeSwitchAndRollbackFailFast() {
   testEstimateDomContextDeduplicatesNestedUserQueries(source);
   await testAsyncAtomicPasteDoesNotDoubleInsert(source);
   await testHiddenWindowMultiImageAttachDetection(source);
+  await testSandboxCodeWithoutActionBarWaitsAndLightboxAutoCloses(source);
 })().catch((err) => {
   console.error(err);
   process.exit(1);

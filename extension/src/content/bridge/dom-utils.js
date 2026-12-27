@@ -55,8 +55,23 @@
     } catch (e) { /* ignore */ }
   }
 
+  function _recordClickAudit(el) {
+    try {
+      const log = root.__GWB_CLICK_LOG__ = root.__GWB_CLICK_LOG__ || [];
+      log.push({
+        ts: Date.now(),
+        tag: (el && el.tagName) ? el.tagName.toLowerCase() : '',
+        cls: String((el && el.className) || '').slice(0, 50),
+        aria: normText((el && el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('data-testid') || el.getAttribute('data-test-id'))) || '').slice(0, 60),
+        txt: normText((el && (el.innerText || el.textContent)) || '').slice(0, 40)
+      });
+      if (log.length > 25) log.shift();
+    } catch (e) {}
+  }
+
   function dispatchRealClick(el) {
     if (!el) return;
+    _recordClickAudit(el);
     try {
       const rect = el.getBoundingClientRect();
       const cx = rect.left + rect.width / 2;
@@ -201,26 +216,91 @@
     };
   }
 
+  function hasResponseFinishedActionBar(container) {
+    if (!container || !container.querySelectorAll) return false;
+    const sels = [
+      'message-actions button',
+      'thumb-up-button button',
+      'thumb-down-button button',
+      'copy-button button',
+      '[data-testid="chat-response-action-bar"] button',
+      'button[aria-label*="Good response" i]',
+      'button[aria-label*="Bad response" i]',
+      'button[aria-label*="很棒的回答"]',
+      'button[aria-label*="回答有待改进"]',
+      'button[aria-label*="复制回复"]',
+      'button[aria-label*="Copy response" i]'
+    ].join(', ');
+    for (const btn of container.querySelectorAll(sels)) {
+      if (btn.closest && btn.closest('code-block, pre, model-thoughts')) continue;
+      if (isCssVisible(btn)) return true;
+    }
+    return false;
+  }
+
+  function dismissImageLightboxIfOpen() {
+    try {
+      const overlays = document.querySelectorAll(
+        'image-viewer, media-viewer, file-preview-overlay, [class*="image-viewer"], [class*="media-viewer"], [class*="lightbox"], .cdk-overlay-pane [role="dialog"], [role="dialog"]'
+      );
+      for (const ov of overlays) {
+        if (!isCssVisible(ov)) continue;
+        if (ov.querySelector('remy-confirmation-card-v2, button[data-testid="confirmation-primary-button-0"]')) continue;
+        const hasBigImg = Array.from(ov.querySelectorAll('img')).some(function (im) {
+          const s = String(im.currentSrc || im.src || '');
+          return !!(s && /^(?:blob:|data:image\/|https:\/\/)/i.test(s) && s.indexOf('favicon') === -1 && s.indexOf('avatar') === -1);
+        });
+        if (!hasBigImg) continue;
+        const backBtn = ov.querySelector(
+          'button[aria-label*="Back" i], button[aria-label*="Close" i], button[aria-label*="返回"], button[aria-label*="关闭"], button mat-icon[fonticon="arrow_back"], button mat-icon[data-mat-icon-name="arrow_back"], button mat-icon[fonticon="close"]'
+        );
+        const clickEl = backBtn ? (backBtn.closest('button') || backBtn) : null;
+        if (clickEl && isCssVisible(clickEl)) {
+          dispatchRealClick(clickEl);
+        } else {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+        }
+        return true;
+      }
+      // Fallback: full-screen back-arrow header bar with filename like up_clip_... / .png / .jpg
+      const backIcons = document.querySelectorAll(
+        'button mat-icon[fonticon="arrow_back"], button mat-icon[data-mat-icon-name="arrow_back"], button[aria-label*="关闭预览"], button[aria-label*="退出全屏"]'
+      );
+      for (const ic of backIcons) {
+        const btn = ic.closest ? ic.closest('button') : ic;
+        if (!btn || !isCssVisible(btn)) continue;
+        if (btn.closest('nav, aside, bard-sidenav, input-container, model-response, user-query')) continue;
+        const headerBox = btn.parentElement && btn.parentElement.parentElement;
+        const hTxt = normText((headerBox && headerBox.textContent) || '');
+        if (/(?:up_clip_|\.(?:png|jpe?g|webp|gif)\b)/i.test(hTxt)) {
+          dispatchRealClick(btn);
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
   function hasActiveToolOrThinkingSpinner(container) {
     if (D.getVisibleConfirmationCards && D.getVisibleConfirmationCards().length > 0) return true;
     const rootEl = container || document;
     const spinners = rootEl.querySelectorAll(
-      'mat-progress-bar, mat-progress-spinner, [role="progressbar"], .loading-indicator, .tool-loading, .image-loader, .shimmer, [aria-busy="true"]'
+      'mat-progress-bar, mat-progress-spinner, [role="progressbar"], .loading-indicator, .tool-loading, .image-loader, .shimmer, [aria-busy="true"], lottie-player, dotlottie-player, [class*="thinking-spinner"], [class*="loading-dots"], [class*="typing-indicator"]'
     );
     for (const sp of spinners) {
       if (!isCssVisible(sp)) continue;
       if (container && !container.contains(sp)) continue;
       return true;
     }
-    if (container) {
-      const chips = container.querySelectorAll('tool-call-card, .tool-call-status, .thinking-indicator, model-thoughts[aria-busy="true"]');
+    if (container && !hasResponseFinishedActionBar(container)) {
+      const chips = container.querySelectorAll(
+        'tool-call-card, .tool-call-status, .thinking-indicator, thinking-overlay, model-thoughts[aria-busy="true"], [class*="thought-status"], [class*="thinking-header"]'
+      );
       for (const ch of chips) {
         if (!isCssVisible(ch)) continue;
         const txt = normText(ch.textContent).toLowerCase();
-        if (/(running|calling|executing|searching|loading|正在运行|正在调用|思考中)/.test(txt)) {
-          if (ch.querySelector('svg, mat-progress-spinner, .spinner, [class*="spin"], [class*="pulse"]')) {
-            return true;
-          }
+        if (/(running|calling|executing|searching|loading|thinking|analyzing|designing|verifying|checking|assembling|troubleshooting|正在运行|正在调用|思考中|正在分析)/.test(txt)) {
+          return true;
         }
       }
     }
@@ -294,6 +374,8 @@
     getUserQueryContainers: getUserQueryContainers,
     countExistingUserTurns: countExistingUserTurns,
     estimateDomContext: estimateDomContext,
+    hasResponseFinishedActionBar: hasResponseFinishedActionBar,
+    dismissImageLightboxIfOpen: dismissImageLightboxIfOpen,
     hasActiveToolOrThinkingSpinner: hasActiveToolOrThinkingSpinner,
     emitQuotaNoticeIfNew: emitQuotaNoticeIfNew,
     detectComposerOrPageError: detectComposerOrPageError
