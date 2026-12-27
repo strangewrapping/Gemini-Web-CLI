@@ -139,7 +139,7 @@ async def perform_handoff(state: Any, ext: ExtensionConnection, execute_web_turn
     prev_turns = state.session.turn_count
     prev_total_tokens = max(state.session.total_est_tokens(t_per_card), dom_msg_tokens)
     retain_budget_tokens = (
-        max(400, min(45000, int(round(prev_total_tokens * (retain_pct / 100.0)))))
+        max(400, min(25000, int(round(prev_total_tokens * (retain_pct / 100.0)))))
         if retain_pct > 0 and prev_total_tokens > 0
         else 0
     )
