@@ -445,7 +445,7 @@ class PasteManager:
             if k in {"image", "video", "file"}:
                 p = meta.get("path") or ""
                 tag = "@img" if k == "image" else ("@video" if k == "video" else "@attach")
-                repl = f'{tag}:"{p}"' if " " in p else f"{tag}:{p}"
+                repl = f' {tag}:"{p}" '
             else:
                 repl = meta.get("text") or ""
             out = out.replace(chip, repl)

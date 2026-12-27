@@ -90,7 +90,7 @@ DEFAULT_MODELS: List[Dict[str, Any]] = [
     },
 ]
 
-_MEDIA_DIRECTIVE_RE = re.compile(r'@(img|video|media|attach|doc):(?:"([^"]+)"|\'([^\']+)\'|((?:\\.|[^\s\\])+))')
+_MEDIA_DIRECTIVE_RE = re.compile(r'@(img|video|media|attach|doc):(?:"([^"]+)"|\'([^\']+)\'|((?:\\.|[^\s\\，。；：！？（）【】《》])+))')
 _IMG_DIRECTIVE_RE = _MEDIA_DIRECTIVE_RE
 _POSIX_SHELL_UNESCAPE_RE = re.compile(r'\\([ \t\'"()\[\]&;<>|*?$`!])')
 _CJK_RE = re.compile(r"[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")

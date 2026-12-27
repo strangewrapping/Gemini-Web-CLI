@@ -78,7 +78,10 @@ async def stream_turn_chunks(
         return
 
     if parsed.image_errors:
-        yield build_gemini_chunk("**Media attachment error:**\n" + "\n".join(f"- {e}" for e in parsed.image_errors), finish_reason="STOP", model_version=model_alias)
+        err_msg = "\n".join(f"- {e}" for e in parsed.image_errors)
+        ch = build_gemini_chunk("**Media attachment error:**\n" + err_msg, finish_reason="STOP", model_version=model_alias)
+        ch["bridgeError"] = {"code": "media_error", "error": err_msg}
+        yield ch
         return
 
     directive = parse_slash_directive(parsed.text)

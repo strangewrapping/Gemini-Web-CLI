@@ -35,6 +35,15 @@ def test_screenshot_ctrl_v_paste_chip_and_composer_right_click(monkeypatch, tmp_
     expanded = pm.expand_chips(buf.text)
     assert "@img:" in expanded and "shot.png" in expanded
 
+    # Chips adjacent to Chinese punctuation without spaces must still parse cleanly
+    from bridge.gemini_sse import extract_latest_user_turn
+    pm.paste_into_composer(buf)
+    raw_glued = "[Image #1]，然后动作[Image #2]，按理说"
+    exp_glued = pm.expand_chips(raw_glued)
+    parsed = extract_latest_user_turn({"contents": [{"role": "user", "parts": [{"text": exp_glued}]}]})
+    assert not parsed.image_errors and len(parsed.images) == 2
+    assert "然后动作" in parsed.text and "按理说" in parsed.text
+
     clicked = []
     ctrl = _ComposerBufferControl(buffer=buf, on_right_click=lambda: clicked.append(True))
     ctrl.mouse_handler(
