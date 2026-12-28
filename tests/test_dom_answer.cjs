@@ -22,6 +22,8 @@ const {
   testHiddenWindowMultiImageAttachDetection,
   testSandboxCodeWithoutActionBarWaitsAndLightboxAutoCloses,
   testAutoExpandThoughtsNeverClicksMenuOrImageButtons,
+  testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode,
+  testTaskModeSendButtonInvariantAndSingleFileInput,
 } = require('./test_dom_mcp_chip.cjs');
 
 const source = loadBridgeDomSource();
@@ -425,6 +427,8 @@ async function testModeSwitchAndRollbackFailFast() {
   await testHiddenWindowMultiImageAttachDetection(source);
   await testSandboxCodeWithoutActionBarWaitsAndLightboxAutoCloses(source);
   testAutoExpandThoughtsNeverClicksMenuOrImageButtons(source);
+  await testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode(source);
+  await testTaskModeSendButtonInvariantAndSingleFileInput(source);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
