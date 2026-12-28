@@ -291,7 +291,12 @@ def build_status_bar(sess: Any) -> StyleAndTextTuples:
             right.extend([(pal["dim"], " · "), (q_col, f"{cur_rem}% left" if is_en else f"余{cur_rem}%")])
         mcp_st_name = str(mcp_live.get("state") or "").lower()
         if mcp_st_name in {"warm", "cold", "auth_expired", "offline"}:
-            if mcp_st_name == "warm":
+            lsm_ws = str(mcp_live.get("workspace_root") or "").strip().rstrip("\\/").lower()
+            cli_ws = str(getattr(getattr(sess, "feature_router", None), "cwd", "") or "").strip().rstrip("\\/").lower()
+            ws_mismatch = bool(mcp_st_name in {"warm", "cold"} and lsm_ws and cli_ws and lsm_ws != cli_ws)
+            if ws_mismatch:
+                m_col, m_lbl = pal["warn"], ("●MCP Dir≠" if is_en else "●MCP目录错位")
+            elif mcp_st_name == "warm":
                 m_col, m_lbl = pal["ok"], ("●MCP Live" if is_en else "●MCP热连")
             elif mcp_st_name == "cold":
                 m_col, m_lbl = pal["warn"], ("●MCP Wake" if is_en else "●MCP待唤醒")

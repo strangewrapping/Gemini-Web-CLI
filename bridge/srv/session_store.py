@@ -110,6 +110,7 @@ def record_last_session(
     est_in: Optional[int] = None,
     est_out: Optional[int] = None,
     tool_cards: Optional[int] = None,
+    workspace_root: Optional[str] = None,
 ) -> None:
     cid = _extract_conv_id(url)
     if not cid:
@@ -143,6 +144,7 @@ def record_last_session(
         else:
             final_preview = []
 
+        ws_clean = str(workspace_root or "").strip() or str(prev_cm.get("workspace_root") or (prev.get("workspace_root") if same_conv else "") or "").strip()
         now_iso = datetime.now().isoformat(timespec="seconds")
         data[pid] = {
             "conv_id": cid,
@@ -154,6 +156,7 @@ def record_last_session(
             "est_out_tokens": final_out,
             "tool_card_count": final_cards,
             "preview": final_preview,
+            "workspace_root": ws_clean,
             "updated_at": now_iso,
         }
         cm_map[cm_key] = {
@@ -162,6 +165,7 @@ def record_last_session(
             "est_in_tokens": final_in,
             "est_out_tokens": final_out,
             "tool_card_count": final_cards,
+            "workspace_root": ws_clean,
             "updated_at": now_iso,
         }
         if len(cm_map) > _MAX_CONV_METRICS:
@@ -180,6 +184,22 @@ def get_last_session(state: Any, profile_id: Optional[str] = None) -> Optional[D
     if isinstance(entry, dict) and (entry.get("conv_id") or entry.get("url")):
         return dict(entry)
     return None
+
+
+def get_conversation_workspace(state: Any, profile_id: Optional[str], url_or_conv_id: str) -> str:
+    cid = _extract_cid_loose(url_or_conv_id)
+    if not cid:
+        return ""
+    pid = (profile_id or state.active_profile_id() or "default").strip()
+    _, data = _load_last_session_doc(state)
+    cm_map = data.get("_conv_metrics") if isinstance(data.get("_conv_metrics"), dict) else {}
+    saved = cm_map.get(f"{pid}:{cid}")
+    if isinstance(saved, dict) and str(saved.get("workspace_root") or "").strip():
+        return str(saved["workspace_root"]).strip()
+    prof_entry = data.get(pid) if isinstance(data.get(pid), dict) else None
+    if prof_entry and prof_entry.get("conv_id") == cid:
+        return str(prof_entry.get("workspace_root") or "").strip()
+    return ""
 
 
 def bind_session_conversation(

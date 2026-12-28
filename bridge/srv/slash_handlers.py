@@ -199,9 +199,16 @@ async def _handle_history(state: Any, ext: ExtensionConnection, target_chat: str
                 yield build_gemini_chunk(t("srv.history.empty", lang=lang), finish_reason="STOP", model_version=model_alias)
                 return
             lines = [t("srv.history.list_header", lang=lang)]
+            pid_list = ext.profile_id or state.active_profile_id()
             for idx, it in enumerate(items, start=1):
                 mark = t("srv.history.current_mark", lang=lang) if it.get("active") else ""
-                lines.append(f"{idx}. **{it.get('title') or it.get('id') or 'Untitled'}**{mark}")
+                ws_tag = ""
+                if hasattr(state, "get_conversation_workspace"):
+                    ws_p = state.get_conversation_workspace(pid_list, str(it.get("url") or it.get("id") or ""))
+                    if ws_p:
+                        ws_name = ws_p.rstrip("\\/").split("\\")[-1].split("/")[-1]
+                        ws_tag = f"  `[{ws_name}]`"
+                lines.append(f"{idx}. **{it.get('title') or it.get('id') or 'Untitled'}**{ws_tag}{mark}")
             lines.append(t("srv.history.list_footer", lang=lang))
             yield build_gemini_chunk("\n".join(lines), finish_reason="STOP", model_version=model_alias)
         except Exception as exc:
@@ -243,8 +250,13 @@ async def _handle_history(state: Any, ext: ExtensionConnection, target_chat: str
             )
         state.last_resumed_session = {"ok": True, "title": resumed_title, "url": resumed_url, "turns": state.session.turn_count, "preview": preview_items, "ts": time.time()}
         await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+        ws_note = ""
+        if resumed_url and hasattr(state, "get_conversation_workspace"):
+            rec_ws = state.get_conversation_workspace(pid_h, resumed_url)
+            if rec_ws:
+                ws_note = f"\n- **归属工作区**：`{rec_ws}`（如当前终端目录不同，可 `/cd \"{rec_ws}\"` 对齐）"
         p_lines = ["\n**最近对话摘录：**"] + [f"- **{'你' if pm.get('role') == 'user' else 'Gemini'}**: {pm.get('text', '')}" for pm in preview_items] if preview_items else []
-        yield build_gemini_chunk(t("srv.history.switched", lang=lang, title=resumed_title) + ("\n" + "\n".join(p_lines) if p_lines else ""), finish_reason="STOP", model_version=model_alias)
+        yield build_gemini_chunk(t("srv.history.switched", lang=lang, title=resumed_title) + ws_note + ("\n" + "\n".join(p_lines) if p_lines else ""), finish_reason="STOP", model_version=model_alias)
     except Exception as exc:
         yield build_gemini_chunk(t("srv.history.switch_err", lang=lang, err=exc), finish_reason="STOP", model_version=model_alias)
 

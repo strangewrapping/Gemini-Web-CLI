@@ -316,11 +316,23 @@ def handle_cd_command(router: Any, arg: str, console: Console) -> None:
         os.chdir(str(router.cwd))
     except OSError:
         pass
-    router.reset_session_memory_flag()
+    is_resumed = bool(getattr(router, "_session_resumed", False))
+    if not is_resumed:
+        router.reset_session_memory_flag()
     router.reload_custom_commands()
     print_workspace(router.cwd, console)
+    if is_resumed:
+        console.print("[#94a3b8]（当前正在续接历史会话，已自动跳过新目录 AGENTS.md 注入以防串项目；如需新项目上下文请先 /clear）[/]")
 
-    last_ws_file = Path(r"D:\LSM-Standalone\last-workspace.json")
+    lsm_root_dir = Path(os.environ.get("LSM_STANDALONE_ROOT", r"D:\LSM-Standalone"))
+    last_ws_file = lsm_root_dir / "last-workspace.json"
+    running_lsm_root = ""
+    sess_file = lsm_root_dir / "runtime" / "session.json"
+    if sess_file.is_file():
+        try:
+            running_lsm_root = str((json.loads(sess_file.read_text(encoding="utf-8")) or {}).get("workspace_root") or "").strip()
+        except Exception:
+            running_lsm_root = ""
     if last_ws_file.parent.exists():
         if is_safe_lsm_workspace(target):
             try:
@@ -336,12 +348,18 @@ def handle_cd_command(router: Any, arg: str, console: Console) -> None:
                     + "\n",
                     encoding="utf-8",
                 )
-                console.print("[#22c55e]已切换工作区并记住为下次默认目录。[/] [#94a3b8]（如需立刻把 Local Shell Mcp 权限根也切到该目录，输入 /mcp restart 即可，固定域名不变）[/]")
+                if running_lsm_root and str(Path(running_lsm_root).resolve()).rstrip("\\/").lower() != str(target).rstrip("\\/").lower():
+                    console.print(
+                        f"[#22c55e]已切换工作区并记住为下次默认目录。[/]\n"
+                        f"[bold #eab308]⚠ 工作区未同步：[/][#94a3b8]LSM 当前仍绑定在 `{running_lsm_root}`，发 `/mcp` 前请先执行 `/mcp restart` 切根（固定域名不变）。[/]"
+                    )
+                else:
+                    console.print("[#22c55e]已切换工作区并记住为下次默认目录。[/] [#94a3b8]（如需把 Local Shell Mcp 权限根切到该目录，输入 /mcp restart 即可，固定域名不变）[/]")
             except Exception as exc:
                 console.print(f"[#22c55e]已切换工作区。[/] [#eab308]（写入默认目录失败: {exc}）[/]")
         else:
             console.print(
-                "[#22c55e]已切换只读分析工作区[/] [#94a3b8]（可用 @repo / @dir: / @file: / @git / /review；该目录含受保护凭据/配置，未写入 LSM 默认可写工作区，以防下次启动触发安全护栏）[/]"
+                "[#22c55e]已切换只读分析工作区[/] [#94a3b8]（可用 @repo / @dir: / @file: / @git / /review；该目录含受保护凭据/配置，未写入 LSM 默认可写工作区，发 /mcp 将被自动拦停防读错目录）[/]"
             )
     else:
         console.print("[#22c55e]已切换工作区。现在可直接用 @repo / @dir:<子目录> / @file:<相对路径> / @git / /review 对该项目做只读长上下文分析。[/]")

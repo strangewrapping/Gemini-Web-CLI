@@ -23,6 +23,7 @@ from .config_helpers import _extract_conv_id, _sanitize_title_text, load_config,
 from .session_store import (
     bind_session_conversation as _bind_session_conversation_impl,
     clear_pending_handoff as _clear_pending_handoff_impl,
+    get_conversation_workspace as _get_conversation_workspace_impl,
     get_last_session as _get_last_session_impl,
     load_pending_handoff as _load_pending_handoff_impl,
     record_last_session as _record_last_session_impl,
@@ -153,15 +154,20 @@ class BridgeState:
         est_in: Optional[int] = None,
         est_out: Optional[int] = None,
         tool_cards: Optional[int] = None,
+        workspace_root: Optional[str] = None,
     ) -> None:
         _record_last_session_impl(
             self, profile_id, url, title,
             turns=turns, ctx_pct=ctx_pct, preview=preview,
             est_in=est_in, est_out=est_out, tool_cards=tool_cards,
+            workspace_root=workspace_root,
         )
 
     def get_last_session(self, profile_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         return _get_last_session_impl(self, profile_id)
+
+    def get_conversation_workspace(self, profile_id: Optional[str], url_or_conv_id: str) -> str:
+        return _get_conversation_workspace_impl(self, profile_id, url_or_conv_id)
 
     def bind_session_conversation(
         self, url_or_conv_id: str, *, profile_id: Optional[str] = None, restore: bool = True
