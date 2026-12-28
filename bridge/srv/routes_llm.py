@@ -152,11 +152,12 @@ def register_llm_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
             parsed = extract_latest_user_turn(body)
             return JSONResponse({"totalTokens": estimate_tokens(parsed.text) + len(parsed.images) * 258})
 
+        cli_cwd = str(request.headers.get("x-gwb-cwd") or "").strip()
         if action == "streamGenerateContent":
             if (request.query_params.get("alt") or "").lower() == "sse":
                 async def sse_gen() -> AsyncGenerator[str, None]:
                     try:
-                        async for chunk in stream_turn_chunks(state, body, model_name):
+                        async for chunk in stream_turn_chunks(state, body, model_name, cli_cwd=cli_cwd):
                             yield format_sse_frame(chunk)
                     except Exception as exc:
                         logger.exception("Unhandled error in SSE stream: %s", exc)
@@ -172,7 +173,7 @@ def register_llm_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
             async def json_arr_gen() -> AsyncGenerator[str, None]:
                 yield "["
                 first = True
-                async for chunk in stream_turn_chunks(state, body, model_name):
+                async for chunk in stream_turn_chunks(state, body, model_name, cli_cwd=cli_cwd):
                     if not first:
                         yield ",\n"
                     first = False
@@ -183,7 +184,7 @@ def register_llm_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
         if action == "generateContent":
             texts: List[str] = []
             last_usage: Optional[Dict[str, int]] = None
-            async for chunk in stream_turn_chunks(state, body, model_name):
+            async for chunk in stream_turn_chunks(state, body, model_name, cli_cwd=cli_cwd):
                 cands = chunk.get("candidates") or []
                 if cands:
                     for p in (cands[0].get("content") or {}).get("parts") or []:

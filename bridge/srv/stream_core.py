@@ -15,6 +15,7 @@ from .config_helpers import _extract_conv_id
 from .formatters import context_guard_footer
 from .handoff import _build_preview_from_messages, perform_handoff, restore_new_chat_preferences
 from .mcp_health import (
+    evaluate_mcp_preflight,
     get_mcp_link_status,
     is_mcp_auth_error_reply,
     is_mcp_disconnect_reply,
@@ -58,6 +59,7 @@ async def stream_turn_chunks(
     *,
     guarded_options: Optional[Dict[str, Any]] = None,
     lifecycle_options: Optional[Dict[str, Any]] = None,
+    cli_cwd: str = "",
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Core turn processor yielding Gemini GenerateContentResponse chunks."""
     is_guarded = bool(guarded_options and guarded_options.get("guarded", True))
@@ -90,6 +92,21 @@ async def stream_turn_chunks(
         async for ch in prelock_gen:
             yield ch
         return
+
+    if directive.command not in {"new", "handoff"}:
+        pf = evaluate_mcp_preflight(
+            state,
+            cli_cwd=cli_cwd,
+            explicit_mcp=(directive.command == "mcp"),
+            directive_cmd=directive.command,
+        )
+        if pf.get("action") == "block":
+            b_msg = str(pf.get("message") or "MCP preflight blocked.")
+            b_code = str(pf.get("code") or "mcp_blocked")
+            ch = build_gemini_chunk(b_msg, finish_reason="STOP", model_version=model_alias)
+            ch["bridgeError"] = {"code": b_code, "error": b_msg}
+            yield ch
+            return
 
     if state.get_active_extension() is None:
         yield build_gemini_chunk("**Gemini Web Bridge is not connected to Chrome extension.**", finish_reason="STOP", model_version=model_alias)
@@ -302,6 +319,7 @@ async def stream_turn_chunks(
                             est_in=state.session.est_input_tokens,
                             est_out=state.session.est_output_tokens,
                             tool_cards=state.session.tool_card_count,
+                            workspace_root=cli_cwd or None,
                         )
                         schedule_post_turn_usage_sync(state, ext)
                     yield build_gemini_chunk(context_guard_footer(state), finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)

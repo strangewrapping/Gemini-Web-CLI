@@ -14,6 +14,7 @@ from bridge.i18n import get_language
 _REFUSAL_RE = re.compile(
     r"(?:我只会生成文本.{0,24}(?:超出|程序逻辑|无法|不能)"
     r"|我只是一个(?:文本\s*AI|语言模型).{0,24}(?:没法帮到你|无法满足|不具备这方面的|超出了我的)"
+    r"|由于程序代码(?:的)?局限.{0,16}(?:没法办到|无法做到|做不到|不能)"
     r"|我无法提供这方面的帮助.{0,20}语言模型"
     r"|I(?:'m| am) (?:just )?a (?:text-based AI|language model).{0,40}(?:can't help|outside of my capabilities)"
     r"|I can only generate text.{0,40}(?:outside|beyond|cannot|can't))",
