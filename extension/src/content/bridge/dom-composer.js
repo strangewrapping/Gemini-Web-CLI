@@ -249,30 +249,87 @@
     return true;
   }
 
+  function isOutsideChatHistory(el) {
+    if (!el || !el.closest) return true;
+    return !el.closest('model-response, user-query, nav, aside, bard-sidenav, header, [role="dialog"], image-viewer, media-viewer');
+  }
+
+  function _dedupeOutermost(nodes) {
+    const out = [];
+    for (const el of nodes) {
+      let nested = false;
+      for (const other of nodes) {
+        if (other !== el && other.contains && other.contains(el)) { nested = true; break; }
+      }
+      if (!nested) out.push(el);
+    }
+    return out;
+  }
+
   function countAttachmentPreviews(editor) {
     const area = getComposerArea(editor);
-    const primary = Array.from(area.querySelectorAll('uploader-file-preview, gem-media-attachment'))
-      .filter(isAttachedNodePresent);
-    const selector = [
-      'file-preview-chip', '.file-preview', '.image-preview',
-      '.attachment-preview', '.attachment-chip', '[data-test-id="file-preview"]', '[data-test-id="file-chip"]',
-      '[data-test-id*="attachment"]', 'button[aria-label*="Remove file" i]', 'button[aria-label*="Remove image" i]',
-      'button[aria-label*="移除附件"]', 'button[aria-label*="移除文件"]', 'button[aria-label*="移除图片"]',
-      'button[aria-label*="删除附件"]', 'img.gem-attachment-style-img', 'img[src^="blob:"]', 'img[src^="data:"]',
-      'video[src^="blob:"]', 'video[src^="data:"]', '.file-chip'
+    const primarySel = 'uploader-file-preview, gem-media-attachment, file-preview-chip, [data-test-id="file-preview"], [data-test-id="file-chip"]';
+    const fallbackSel = [
+      '.file-preview', '.image-preview', '.attachment-preview', '.attachment-chip', '[data-test-id*="attachment"]',
+      'img.gem-attachment-style-img', 'img[src^="blob:"]', 'img[src^="data:image/"]',
+      'video[src^="blob:"]', 'video[src^="data:"]', '.file-chip',
+      'button[aria-label*="Remove file" i]', 'button[aria-label*="Remove image" i]',
+      'button[aria-label*="移除附件"]', 'button[aria-label*="移除文件"]', 'button[aria-label*="移除图片"]', 'button[aria-label*="删除附件"]'
     ].join(', ');
-    const raw = primary.length
-      ? primary
-      : Array.from(area.querySelectorAll(selector)).filter(isAttachedNodePresent);
-    let count = 0;
-    for (const el of raw) {
-      let nested = false;
-      for (const other of raw) {
-        if (other !== el && other.contains(el)) { nested = true; break; }
+
+    const collectFrom = function (rootEl, filterOutsideHistory) {
+      if (!rootEl || !rootEl.querySelectorAll) return 0;
+      const filt = function (el) {
+        if (!isAttachedNodePresent(el)) return false;
+        return filterOutsideHistory ? isOutsideChatHistory(el) : true;
+      };
+      const primary = Array.from(rootEl.querySelectorAll(primarySel)).filter(filt);
+      if (primary.length) return _dedupeOutermost(primary).length;
+      const raw = Array.from(rootEl.querySelectorAll(fallbackSel)).filter(filt);
+      return _dedupeOutermost(raw).length;
+    };
+
+    const inArea = collectFrom(area, false);
+    if (inArea > 0 || area === document) return inArea;
+    // Cross-mode fallback (e.g. Task mode where thumbnail carousel renders outside editor's immediate form/input-area-v2)
+    return collectFrom(document, true);
+  }
+
+  function cleanupComposerAttachments(editor, maxClicks) {
+    try {
+      const area = getComposerArea(editor);
+      const rmSel = [
+        'button[aria-label*="Remove file" i]', 'button[aria-label*="Remove image" i]',
+        'button[aria-label*="移除附件"]', 'button[aria-label*="移除文件"]', 'button[aria-label*="移除图片"]', 'button[aria-label*="删除附件"]'
+      ].join(', ');
+      let btns = Array.from((area || document).querySelectorAll(rmSel)).filter(function (b) { return b && b.isConnected; });
+      if (!btns.length && area !== document) {
+        btns = Array.from(document.querySelectorAll(rmSel)).filter(function (b) { return b && b.isConnected && isOutsideChatHistory(b); });
       }
-      if (!nested) count++;
+      const limit = Math.max(1, Number(maxClicks) || 12);
+      for (let i = 0; i < Math.min(btns.length, limit); i++) {
+        D.dispatchRealClick(btns[i]);
+      }
+    } catch (e) { /* best-effort cleanup */ }
+  }
+
+  function pickBestFileInput(editor, hasNonImage) {
+    const area = getComposerArea(editor);
+    let inputs = Array.from((area || document).querySelectorAll('input[type="file"]')).filter(function (el) {
+      return el && el.isConnected && !el.disabled;
+    });
+    if (!inputs.length && area !== document) {
+      inputs = Array.from(document.querySelectorAll('input[type="file"]')).filter(function (el) {
+        return el && el.isConnected && !el.disabled && isOutsideChatHistory(el);
+      });
     }
-    return count;
+    if (!inputs.length) return null;
+    if (!hasNonImage) {
+      const imgInp = inputs.find(function (el) { return /image/i.test(String(el.getAttribute('accept') || '')); });
+      if (imgInp) return imgInp;
+    }
+    const multiInp = inputs.find(function (el) { return !!el.multiple; });
+    return multiInp || inputs[0];
   }
 
   function hasFilenameInComposer(editor, images) {
@@ -313,11 +370,22 @@
     });
 
     const beforeCount = countAttachmentPreviews(editor);
+    const editorWasBlank = !D.normText(editor.innerText || '');
+    const beforeSendReady = !!(typeof D.findSendButton === 'function' && D.findSendButton());
     const dt = new DataTransfer();
     for (let i = 0; i < images.length; i++) dt.items.add(base64ToFile(images[i], i + 1));
 
+    const sendBtnBecameReady = function () {
+      return !!(editorWasBlank && !beforeSendReady && typeof D.findSendButton === 'function' && D.findSendButton());
+    };
+
     const isAttachmentDetected = function () {
-      return countAttachmentPreviews(editor) > beforeCount || hasUploadSpinner(editor) || hasFilenameInComposer(editor, images);
+      return (
+        countAttachmentPreviews(editor) > beforeCount ||
+        hasUploadSpinner(editor) ||
+        hasFilenameInComposer(editor, images) ||
+        sendBtnBecameReady()
+      );
     };
 
     const waitForAttachStart = async function (timeoutMs) {
@@ -330,30 +398,32 @@
       return !(turnState && turnState.cancelled) && isAttachmentDetected();
     };
 
+    const pasteWaitMs = hasVideo ? 6000 : Math.min(8000, 3200 + images.length * 800);
+    const acceptedWaitMs = hasVideo ? 20000 : Math.min(18000, 6000 + images.length * 1500);
+    let pasteAccepted = false;
+
     const tryFileInput = async function () {
       if (turnState && turnState.cancelled) return false;
       if (isAttachmentDetected()) return true;
-      const area = getComposerArea(editor);
-      let fileInputs = Array.from(area.querySelectorAll('input[type="file"]'));
-      if (!fileInputs.length) fileInputs = Array.from(document.querySelectorAll('input[type="file"]'));
-      for (const inp of fileInputs) {
-        if (turnState && turnState.cancelled) return false;
-        if (isAttachmentDetected()) return true;
-        try {
-          inp.files = dt.files;
-          inp.dispatchEvent(new Event('change', { bubbles: true }));
-          if (await waitForAttachStart(hasVideo ? 6000 : 2500)) return true;
-        } catch (e) { /* try next */ }
+      const inp = pickBestFileInput(editor, hasNonImage);
+      if (!inp) return false;
+      try {
+        inp.files = dt.files;
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+        return await waitForAttachStart(hasVideo ? 8000 : 5000);
+      } catch (e) {
+        return false;
       }
-      return false;
     };
 
     const tryPaste = async function () {
       if (turnState && turnState.cancelled) return false;
       if (isAttachmentDetected()) return true;
       editor.focus();
-      editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
-      return await waitForAttachStart(hasVideo ? 4000 : 3200);
+      const pasteEvt = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+      const notCancelled = editor.dispatchEvent(pasteEvt);
+      pasteAccepted = (!notCancelled) || !!pasteEvt.defaultPrevented;
+      return await waitForAttachStart(pasteAccepted ? acceptedWaitMs : pasteWaitMs);
     };
 
     const tryDrop = async function () {
@@ -361,8 +431,10 @@
       if (isAttachmentDetected()) return true;
       const dropTarget = getComposerArea(editor) || editor;
       try {
-        dropTarget.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-        return await waitForAttachStart(hasVideo ? 5000 : 2500);
+        const dropEvt = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt });
+        const notCancelled = dropTarget.dispatchEvent(dropEvt);
+        const dropAccepted = (!notCancelled) || !!dropEvt.defaultPrevented;
+        return await waitForAttachStart(dropAccepted ? acceptedWaitMs : (hasVideo ? 5000 : 3500));
       } catch (e) { /* ignore */ }
       return false;
     };
@@ -374,29 +446,59 @@
       if (!appeared && !(turnState && turnState.cancelled)) appeared = await tryPaste();
     } else {
       appeared = await tryPaste();
-      if (!appeared && !(turnState && turnState.cancelled)) appeared = await tryFileInput();
-      if (!appeared && !(turnState && turnState.cancelled)) appeared = await tryDrop();
+      // If Gemini's paste listener already called preventDefault(), NEVER re-upload via fileInput/drop (prevents 2x-3x duplicates!)
+      if (!appeared && !pasteAccepted && !(turnState && turnState.cancelled)) appeared = await tryFileInput();
+      if (!appeared && !pasteAccepted && !(turnState && turnState.cancelled)) appeared = await tryDrop();
     }
-    if (!appeared || (turnState && turnState.cancelled)) return false;
+    if (!appeared || (turnState && turnState.cancelled)) {
+      if (countAttachmentPreviews(editor) > beforeCount) {
+        cleanupComposerAttachments(editor, images.length + 2);
+      }
+      return false;
+    }
 
     const targetCount = beforeCount + images.length;
     const uploadDeadline = Date.now() + (hasVideo ? 75000 : 30000);
-    await D.sleep(hasVideo ? 1200 : 500);
+    let sendReadySince = 0;
+    await D.sleep(hasVideo ? 1200 : 450);
     while (Date.now() < uploadDeadline) {
-      if (turnState && turnState.cancelled) return false;
+      if (turnState && turnState.cancelled) {
+        cleanupComposerAttachments(editor, images.length + 2);
+        return false;
+      }
       const curCount = countAttachmentPreviews(editor);
-      if (!hasUploadSpinner(editor) && (curCount >= targetCount || (hasNonImage && hasFilenameInComposer(editor, images)))) {
+      const spinningNow = hasUploadSpinner(editor);
+      const readyBySend = sendBtnBecameReady();
+      if (readyBySend && !spinningNow) {
+        if (!sendReadySince) sendReadySince = Date.now();
+      } else {
+        sendReadySince = 0;
+      }
+      const countReached = curCount >= targetCount || (hasNonImage && hasFilenameInComposer(editor, images));
+      const sendSettled = !!(sendReadySince && (Date.now() - sendReadySince) >= 850);
+      if (!spinningNow && (countReached || sendSettled)) {
         await D.sleep(hasVideo ? 600 : 350);
         if (turnState && turnState.cancelled) return false;
         const settledCount = countAttachmentPreviews(editor);
-        if (!hasUploadSpinner(editor) && (settledCount >= targetCount || (hasNonImage && hasFilenameInComposer(editor, images)))) {
+        if (!hasUploadSpinner(editor) && (settledCount >= targetCount || (hasNonImage && hasFilenameInComposer(editor, images)) || sendBtnBecameReady())) {
           return true;
         }
       }
       await D.sleep(250);
     }
-    if (turnState && turnState.cancelled) return false;
-    return !hasUploadSpinner(editor) && (countAttachmentPreviews(editor) > beforeCount || hasFilenameInComposer(editor, images));
+    if (turnState && turnState.cancelled) {
+      cleanupComposerAttachments(editor, images.length + 2);
+      return false;
+    }
+    const okLate = !hasUploadSpinner(editor) && (
+      countAttachmentPreviews(editor) > beforeCount ||
+      hasFilenameInComposer(editor, images) ||
+      sendBtnBecameReady()
+    );
+    if (!okLate && countAttachmentPreviews(editor) > beforeCount) {
+      cleanupComposerAttachments(editor, images.length + 2);
+    }
+    return okLate;
   }
 
   Object.assign(D, {

@@ -337,3 +337,90 @@ def should_auto_attach_mcp(state: Any) -> Tuple[bool, str]:
     if st["state"] == "cold":
         return True, str(st.get("reason") or "session_cold")
     return False, str(st.get("state") or "none")
+
+
+def _norm_ws_path(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    try:
+        s = str(Path(s).resolve())
+    except Exception:
+        pass
+    return s.rstrip("\\/").lower()
+
+
+def evaluate_mcp_preflight(
+    state: Any,
+    *,
+    cli_cwd: str = "",
+    explicit_mcp: bool = False,
+    directive_cmd: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Unified pre-send MCP right-of-way gate (red-light stops before wasting a Gemini turn)."""
+    st = get_mcp_link_status(state, probe_http=True)
+    lsm_state = str(st.get("state") or "none")
+    if lsm_state == "none":
+        return {"action": "allow", "code": "", "message": "", "status": st}
+
+    perm = str((state.config or {}).get("permission_mode") or "ask").strip().lower()
+    mode = str(st.get("mode") or "smart").strip().lower()
+    cmd = str(directive_cmd or "").strip().lower()
+    wants_mcp = bool(explicit_mcp or (mode == "smart" and perm != "readonly" and cmd not in {"raw", "web"}))
+
+    if explicit_mcp and lsm_state == "offline":
+        return {
+            "action": "block",
+            "code": "mcp_offline",
+            "message": (
+                "**Local Shell Mcp 当前离线（已拦停本次发送，未消耗额度）**\n\n"
+                "- 请先运行 `/mcp start`（或 `/mcp restart`）启动本机 MCP 服务后再重试。\n"
+                "- 若只想纯聊天不调本地工具，去掉 `/mcp` 前缀（或加 `/raw`）即可直接发。"
+            ),
+            "status": st,
+        }
+
+    if wants_mcp and lsm_state == "auth_expired":
+        return {
+            "action": "block",
+            "code": "mcp_auth_expired",
+            "message": (
+                "**Local Shell Mcp 鉴权已失效 (401 Unauthorized) — 已在本地拦停，未消耗额度**\n\n"
+                "1. 运行 `/mcp pin` 复制管理员 PIN；\n"
+                "2. 运行 `/browser show` 到 Gemini 网页对 `Local Shell Mcp` 点一次**重新授权**；\n"
+                "3. 授权完成后直接重发本轮即可（若只想纯聊天跳过 MCP，可用 `/raw <内容>`）。"
+            ),
+            "status": st,
+        }
+
+    if explicit_mcp and cli_cwd and st.get("workspace_root") and lsm_state in {"warm", "cold"}:
+        n_cli = _norm_ws_path(cli_cwd)
+        n_lsm = _norm_ws_path(str(st.get("workspace_root") or ""))
+        if n_cli and n_lsm and n_cli != n_lsm:
+            from bridge.features.lsm_workspace import is_safe_lsm_workspace
+
+            if not is_safe_lsm_workspace(Path(cli_cwd)):
+                return {
+                    "action": "block",
+                    "code": "mcp_protected_workspace",
+                    "message": (
+                        f"**当前目录受安全护栏保护（已拦停 `/mcp`，防止读错目录）**\n\n"
+                        f"- 终端目录：`{cli_cwd}`（含受保护凭据/配置，禁止作为 LSM 可写根）\n"
+                        f"- LSM 当前仍绑定：`{st.get('workspace_root')}`\n"
+                        "- 建议：改用 `@dir:.` 做只读分析，或先 `/cd` 到具体安全子项目再运行 `/mcp restart`。"
+                    ),
+                    "status": st,
+                }
+            return {
+                "action": "block",
+                "code": "mcp_workspace_mismatch",
+                "message": (
+                    f"**工作区错位（已拦停 `/mcp`，防止跨项目误改）**\n\n"
+                    f"- 终端当前目录：`{cli_cwd}`\n"
+                    f"- LSM 仍绑定旧目录：`{st.get('workspace_root')}`\n"
+                    "- 请先运行 `/mcp restart` 把 LSM 切到当前目录后再发（若不想调本地工具，去掉 `/mcp` 即可）。"
+                ),
+                "status": st,
+            }
+
+    return {"action": "allow", "code": "", "message": "", "status": st}

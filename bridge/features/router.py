@@ -62,6 +62,7 @@ class FeatureRouter:
         self.plan_state = PlanState()
         self.memory_enabled: bool = True
         self._memory_injected_for_session: bool = False
+        self._session_resumed: bool = False
         self.custom_commands: Dict[str, CustomCommand] = {}
         self.reload_custom_commands()
 
@@ -82,6 +83,7 @@ class FeatureRouter:
 
     def reset_session_memory_flag(self) -> None:
         self._memory_injected_for_session = False
+        self._session_resumed = False
 
     def preprocess_prompt(self, user_in: str, console: Console) -> str:
         """Expand @file:/@git mentions and inject GEMINI.md on the first session turn."""
@@ -92,6 +94,7 @@ class FeatureRouter:
                 self.reset_session_memory_flag()
             elif low == "/resume" or low.startswith("/resume "):
                 self._memory_injected_for_session = True
+                self._session_resumed = True
             return user_in
 
         res = expand_prompt_mentions(user_in, self.cwd)

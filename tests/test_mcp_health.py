@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,7 +18,7 @@ from bridge.srv import mcp_health
 from bridge.tui.bars import build_status_bar
 
 
-def _write_session(lsm_root, *, pid: int, port: int = 55123, provider: str = "tailscale"):
+def _write_session(lsm_root, *, pid: int, port: int = 55123, provider: str = "tailscale", workspace_root: str = ""):
     rt = lsm_root / "runtime"
     rt.mkdir(parents=True, exist_ok=True)
     (rt / "session.json").write_text(
@@ -27,7 +28,7 @@ def _write_session(lsm_root, *, pid: int, port: int = 55123, provider: str = "ta
                 "local_url": f"http://127.0.0.1:{port}",
                 "mcp_url": "https://example.ts.net/mcp",
                 "tunnel_provider": provider,
-                "workspace_root": str(lsm_root),
+                "workspace_root": workspace_root or str(lsm_root),
             }
         ),
         encoding="utf-8",
@@ -238,14 +239,38 @@ def test_mcp_401_access_log_sets_auth_expired_and_skips_futile_retry(tmp_path, m
     monkeypatch.setattr(server, "execute_web_turn", fake_exec)
     body = {"contents": [{"role": "user", "parts": [{"text": "继续"}]}]}
 
-    async def collect():
-        return [ch async for ch in server.stream_turn_chunks(body, "gemini-web")]
+    async def collect(req_body):
+        return [ch async for ch in server.stream_turn_chunks(req_body, "gemini-web")]
 
-    chunks = asyncio.run(collect())
-    assert len(calls) == 1, "must NOT blindly retry when local LSM returned 401 Unauthorized"
+    # 1) Pre-known 401 in lsm.out.log must be blocked at preflight (0 wasted Gemini turns!)
+    chunks = asyncio.run(collect(body))
+    assert len(calls) == 0, "preflight red-light must block BEFORE sending to Gemini when 401 is already active"
+    assert any(
+        isinstance(c.get("bridgeError"), dict) and c["bridgeError"].get("code") == "mcp_auth_expired"
+        for c in chunks
+    )
+
+    # 2) /raw bypasses MCP preflight cleanly
+    raw_chunks = asyncio.run(collect({"contents": [{"role": "user", "parts": [{"text": "/raw 纯聊天"}]}]}))
+    assert len(calls) == 1 and not any(c.get("bridgeError") for c in raw_chunks)
+
+    # 3) Mid-turn 401 (log was healthy before send, Gemini reports 401) must mark auth_expired & skip futile retry
+    calls.clear()
+    out_log.write_text('INFO:     192.178.21.7:0 - "POST /mcp HTTP/1.1" 200 OK\n', encoding="utf-8")
+    server.state._mcp_tracker = None
+
+    async def fake_exec_401(_ext, _prompt, _imgs, **kw):
+        calls.append(bool(kw.get("apply_prefix")))
+        txt = "Local Shell Mcp 返回了 401 Unauthorized（鉴权已失效，请重新授权）。"
+        yield {"kind": "delta", "text": txt}
+        yield {"kind": "done", "final_text": txt, "tool_cards": 0, "in_tokens": 5, "out_tokens": 10}
+
+    monkeypatch.setattr(server, "execute_web_turn", fake_exec_401)
+    mid_chunks = asyncio.run(collect(body))
+    assert len(calls) == 1, "mid-turn 401 must NOT trigger blind auto-retry"
     assert any(
         isinstance(c.get("bridgeEvent"), dict) and c["bridgeEvent"].get("stage") == "mcp_auth_expired"
-        for c in chunks
+        for c in mid_chunks
     )
 
 
@@ -381,3 +406,79 @@ def test_auto_handoff_remounts_mcp_and_detects_reverse_unmounted_reply(tmp_path,
             isinstance(c.get("bridgeEvent"), dict) and c["bridgeEvent"].get("stage") == "mcp_auto_wake"
             for c in chunks
         )
+
+
+def test_mcp_preflight_workspace_mismatch_and_resumed_cd_memory_isolation(tmp_path, monkeypatch):
+    from rich.console import Console
+    from bridge.features.router import FeatureRouter
+    from bridge.features import lsm_workspace as lsm_ws
+    from bridge.tui.turn_ui import is_canned_refusal
+
+    assert is_canned_refusal("由于程序代码的局限，我没法办到。") is True
+
+    # 1) Preflight blocks /mcp on workspace mismatch & protected workspace, allows when aligned
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    _write_session(tmp_path, pid=os.getpid(), workspace_root=r"E:\MoviePick-java")
+    monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
+    dummy = SimpleNamespace(
+        config={"permission_mode": "ask", "mcp_prefix": {"mode": "smart"}},
+        resolve_prefix_settings=lambda: dummy.config["mcp_prefix"],
+        session=SimpleNamespace(conv_id=""),
+    )
+    pf_prot = mcp_health.evaluate_mcp_preflight(
+        dummy, cli_cwd=r"D:\Documents\deepseek-harness\default-workspace", explicit_mcp=True, directive_cmd="mcp"
+    )
+    assert pf_prot["action"] == "block" and pf_prot["code"] == "mcp_protected_workspace"
+
+    monkeypatch.setattr(lsm_ws, "is_safe_lsm_workspace", lambda _p: True)
+    pf_mis = mcp_health.evaluate_mcp_preflight(
+        dummy, cli_cwd=r"D:\Documents\mygame\bff-pet", explicit_mcp=True, directive_cmd="mcp"
+    )
+    assert pf_mis["action"] == "block" and pf_mis["code"] == "mcp_workspace_mismatch"
+
+    pf_ok = mcp_health.evaluate_mcp_preflight(
+        dummy, cli_cwd=r"E:\MoviePick-java", explicit_mcp=True, directive_cmd="mcp"
+    )
+    assert pf_ok["action"] == "allow"
+
+    # 2) TUI status bar shows ●MCP目录错位 when CLI cwd != LSM workspace_root
+    sess_mis = SimpleNamespace(
+        cli_mod=cli_mod,
+        feature_router=SimpleNamespace(cwd=Path(r"D:\Documents\mygame\bff-pet")),
+        state_lock=threading.Lock(),
+        state_cache={
+            "data": {
+                "ok": True, "extension_connected": True,
+                "extension": {"active_model": "Neon", "chat_mode": "Chat", "thinking_level": "high"},
+                "config": {"permission_mode": "ask"}, "session": {"turn_count": 2, "context_pct": 10}, "usage": {},
+            }
+        },
+        mcp_status={"state": "warm", "workspace_root": r"E:\MoviePick-java"},
+        toast_state={"text": "", "until": 0.0},
+        transcript=SimpleNamespace(follow_bottom=True),
+        is_busy=lambda: False,
+    )
+    assert "●MCP目录错位" in "".join(t[1] for t in build_status_bar(sess_mis))
+
+    # 3) /resume + /cd must NOT inject new project's AGENTS.md into resumed historical conversation
+    ws_a = tmp_path / "proj_a"
+    ws_b = tmp_path / "proj_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    (ws_b / "AGENTS.md").write_text("# Project B Rules\n", encoding="utf-8")
+    router = FeatureRouter(project_root=tmp_path, cwd=ws_a)
+    con = Console(record=True)
+    router.preprocess_prompt("/resume 3", con)
+    assert router._session_resumed is True
+    router.handle_command(f"/cd {ws_b}", con, None, "http://127.0.0.1:18765", lambda _p: (0, ""), lambda: {})
+    out_prompt = router.preprocess_prompt("继续吧", con)
+    assert "Project B Rules" not in out_prompt, "resumed chat must never inject another project's AGENTS.md after /cd"
+    # After /clear, fresh session loads Project B's AGENTS.md normally
+    router.preprocess_prompt("/clear", con)
+    fresh_prompt = router.preprocess_prompt("开始新任务", con)
+    assert "Project B Rules" in fresh_prompt
+
+    # 4) session_store persists per-conversation workspace_root
+    monkeypatch.setattr(server, "LAST_SESSION_PATH", tmp_path / "last_session.json")
+    server.state.record_last_session("default", "https://gemini.google.com/app/conv_ws_1", "MoviePick", turns=4, workspace_root=r"E:\MoviePick-java")
+    assert server.state.get_conversation_workspace("default", "conv_ws_1") == r"E:\MoviePick-java"

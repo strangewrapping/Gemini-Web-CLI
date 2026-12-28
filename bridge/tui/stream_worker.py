@@ -30,7 +30,11 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
     sess.writer.flush()
 
     url = f"{sess.base_url}/v1beta/models/gemini-web:streamGenerateContent?alt=sse"
-    headers = {"x-goog-api-key": sess.token, "Content-Type": "application/json"}
+    headers = {
+        "x-goog-api-key": sess.token,
+        "Content-Type": "application/json",
+        "X-GWB-CWD": str(getattr(sess.feature_router, "cwd", "") or ""),
+    }
     payload = {"contents": [{"role": "user", "parts": [{"text": prepared}]}]}
 
     expand_thoughts = sess.trace_mode == "expanded"
@@ -171,6 +175,7 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                 sess.invalidate()
                                 continue
                             if stg == "mcp_auth_expired":
+                                streamer.flush()
                                 e_c = "38;2;225;29;72" if sess.cli_mod.get_ui_theme() == "light" else "38;2;251;113;133"
                                 sess.transcript.append_ansi_lines("")
                                 sess.transcript.append_ansi_lines(
