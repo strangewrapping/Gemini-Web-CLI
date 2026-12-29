@@ -17,6 +17,7 @@
     const rollbackFailFastMs = ctx.rollbackFailFastMs;
 
     const startedAt = Date.now();
+    const maxTotalMs = timeoutMs >= 30000 ? Math.max(timeoutMs * 6, 3600000) : Math.max(timeoutMs * 6, 500);
     let approvalWaitStart = 0;
     let pausedApprovalMs = 0;
     let idleNoTurnSince = 0;
@@ -26,6 +27,7 @@
     let lastRawMd = '';
     let lastThought = '';
     let lastChangeAt = Date.now();
+    let lastProgressAt = Date.now();
     let seenActivity = false;
     let lastStage = 'sending';
     let lastStageDetail = '';
@@ -102,13 +104,21 @@
           if (!approvalWaitStart) approvalWaitStart = Date.now();
           lastConfirmClickAt = Date.now();
           lastChangeAt = Date.now();
+          lastProgressAt = Date.now();
         } else if (approvalWaitStart > 0) {
           pausedApprovalMs += (Date.now() - approvalWaitStart);
           approvalWaitStart = 0;
+          lastProgressAt = Date.now();
         }
-        const activeElapsed = Date.now() - startedAt - pausedApprovalMs - (approvalWaitStart ? (Date.now() - approvalWaitStart) : 0);
-        if (activeCards.length === 0 && activeElapsed > timeoutMs) {
-          finish(Object.assign(new Error('Turn timed out after ' + Math.round(timeoutMs / 1000) + 's'), { code: 'timeout' }));
+        const nowMs = Date.now();
+        const activeElapsed = nowMs - startedAt - pausedApprovalMs - (approvalWaitStart ? (nowMs - approvalWaitStart) : 0);
+        const stallElapsed = nowMs - lastProgressAt;
+        if (activeCards.length === 0 && stallElapsed > timeoutMs) {
+          finish(Object.assign(new Error('Turn stalled with no progress for ' + Math.round(timeoutMs / 1000) + 's'), { code: 'timeout' }));
+          return;
+        }
+        if (activeCards.length === 0 && activeElapsed > maxTotalMs) {
+          finish(Object.assign(new Error('Turn exceeded max duration of ' + Math.round(maxTotalMs / 1000) + 's'), { code: 'timeout' }));
           return;
         }
         if (targetResp) {
@@ -143,11 +153,13 @@
             toolSeq += 1;
             const rec = { id: 'tool_' + toolSeq, status: nextStatus, toolName: info.toolName, detail: info.detail, appName: info.appName };
             reportedCards.set(cardEl, rec);
+            lastProgressAt = Date.now();
             D.sendBridgeEvent({ type: 'TOOL_EVENT', turnId: turnId, toolId: rec.id, appName: rec.appName, toolName: rec.toolName, detail: rec.detail, status: rec.status });
           } else if (prevRec.status !== nextStatus || (info.detail && info.detail.length > prevRec.detail.length + 4)) {
             prevRec.status = nextStatus;
             if (info.toolName && info.toolName !== 'MCP Tool') prevRec.toolName = info.toolName;
             if (info.detail) prevRec.detail = info.detail;
+            lastProgressAt = Date.now();
             D.sendBridgeEvent({ type: 'TOOL_EVENT', turnId: turnId, toolId: prevRec.id, appName: prevRec.appName, toolName: prevRec.toolName, detail: prevRec.detail, status: prevRec.status });
           }
         }
@@ -192,6 +204,14 @@
 
         if (targetResp && stopVisible) D.autoExpandThoughtsIfCollapsed(targetResp, expandedThoughtBtns);
 
+        const hasActionBar = !!(targetResp && D.hasResponseFinishedActionBar && D.hasResponseFinishedActionBar(targetResp));
+        let hasRunningToolCard = false;
+        reportedCards.forEach(function (rec, cardEl) {
+          if (cardEl && cardEl.isConnected && (rec.status === 'running' || rec.status === 'pending_approval' || rec.status === 'blocked_readonly')) {
+            hasRunningToolCard = true;
+          }
+        });
+
         if (targetResp) {
           const thought = D.extractThinkingText(targetResp);
           if (thought && thought !== lastThought) {
@@ -207,6 +227,7 @@
             }
             lastThought = thought;
             lastChangeAt = Date.now();
+            lastProgressAt = Date.now();
             if (tDelta) D.sendBridgeEvent({ type: 'THOUGHT_DELTA', turnId: turnId, delta: tDelta, fullThought: thought });
           }
 
@@ -214,12 +235,15 @@
           if (rawMd && rawMd !== lastRawMd) {
             lastRawMd = rawMd;
             lastChangeAt = Date.now();
+            lastProgressAt = Date.now();
           }
           let md = rawMd;
-          if (stopVisible && md) {
-            if (/\n```$/.test(md)) {
-              md = md.slice(0, -4);
-            } else if (/(?:^|\n)\|[^\n]*\|$/.test(md)) {
+          const keepFenceOpen = !!(stopVisible || spinning || activeCards.length > 0 || hasRunningToolCard || !hasActionBar);
+          if (keepFenceOpen && md) {
+            const trailFence = md.match(/\n(`{3,})$/);
+            if (trailFence) {
+              md = md.slice(0, -trailFence[0].length);
+            } else if ((stopVisible || spinning) && /(?:^|\n)\|[^\n]*\|$/.test(md)) {
               const lines = md.split('\n');
               const lastLine = lines[lines.length - 1];
               if (/^\|(?:\s*:?-{2,}:?\s*\|)+$/.test(lastLine.trim())) {
@@ -243,14 +267,7 @@
         const idleMs = Date.now() - lastChangeAt;
         const elapsed = Date.now() - startedAt;
         const sinceConfirmMs = lastConfirmClickAt ? (Date.now() - lastConfirmClickAt) : 999999;
-        let hasRunningToolCard = false;
-        reportedCards.forEach(function (rec, cardEl) {
-          if (cardEl && cardEl.isConnected && (rec.status === 'running' || rec.status === 'pending_approval' || rec.status === 'blocked_readonly')) {
-            hasRunningToolCard = true;
-          }
-        });
         const spinnerBlocksDone = spinning && idleMs < 120000;
-        const hasActionBar = !!(targetResp && D.hasResponseFinishedActionBar && D.hasResponseFinishedActionBar(targetResp));
         const isConfirmPromptOnly = !!(
           lastText && lastText.length < 480 &&
           (/let gemini use\s+\*\*/i.test(lastText) ||
@@ -258,8 +275,9 @@
             /^\s*思考完毕[\s\S]*?(?:gemini\s*(?:说|said)|已完成)\s*[:：]?\s*$/i.test(lastText))
         );
         const trimmedText = String(lastText || '').trim();
+        const trimmedRaw = String(lastRawMd || lastText || '').trim();
         const isCodeOnlyExecution = !!(
-          trimmedText && /^```[a-z0-9_+-]*\n[\s\S]*?\n```$/i.test(trimmedText)
+          trimmedRaw && /^(`{3,})[a-z0-9_+-]*\n[\s\S]*?\n\1$/i.test(trimmedRaw)
         );
         const hasThoughtOrCodeUi = !!(
           (lastThought && lastThought !== trimmedText) ||
