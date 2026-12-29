@@ -135,19 +135,33 @@ async def execute_web_turn(
 
     try:
         await ext.ws.send_text(json.dumps(payload, ensure_ascii=False))
-        deadline = time.monotonic() + timeout_s + 15.0
-        last_tick = time.monotonic()
+        max_total_s = float(
+            stream_cfg.get("max_turn_timeout_s")
+            or (max(timeout_s * 6.0, 3600.0) if timeout_s >= 30.0 else max(timeout_s * 6.0, 0.5))
+        )
+        slack_s = 15.0 if timeout_s >= 30.0 else min(0.15, timeout_s * 0.5)
+        now_start = time.monotonic()
+        last_activity = now_start
+        hard_deadline = now_start + max_total_s + slack_s
+        last_tick = now_start
         awaiting_approval = False
 
         while True:
             now_m = time.monotonic()
             if awaiting_approval:
-                deadline += max(0.0, now_m - last_tick)
+                delta_t = max(0.0, now_m - last_tick)
+                last_activity += delta_t
+                hard_deadline += delta_t
             last_tick = now_m
-            remaining = deadline - now_m
+            idle_remaining = (last_activity + timeout_s + slack_s) - now_m
+            hard_remaining = hard_deadline - now_m
+            remaining = min(idle_remaining, hard_remaining)
             if not awaiting_approval and remaining <= 0:
                 state.session.last_failed_prompt = prompt_text
-                yield {"kind": "error", "code": "timeout", "error": f"Bridge timed out after {int(timeout_s)}s."}
+                if hard_remaining <= 0:
+                    yield {"kind": "error", "code": "timeout", "error": f"Bridge exceeded max turn duration ({int(max_total_s)}s)."}
+                else:
+                    yield {"kind": "error", "code": "timeout", "error": f"Bridge stalled with no progress for {int(timeout_s)}s."}
                 return
             try:
                 wait_slice = 15.0 if awaiting_approval else min(remaining, 15.0)
@@ -160,6 +174,8 @@ async def execute_web_turn(
                 continue
 
             ev_type = ev.get("type")
+            if ev_type in {"TOOL_EVENT", "TURN_STAGE", "THOUGHT_DELTA", "STREAM_DELTA", "OUTPUT_IMAGES", "OUTPUT_FILES"}:
+                last_activity = time.monotonic()
             if ev_type == "TOOL_EVENT":
                 ev_st = str(ev.get("status") or "").lower()
                 if ev_st in {"pending_approval", "blocked_readonly"}:

@@ -1,0 +1,308 @@
+// Focused DOM streaming, multi-image attach, and sliding-timeout regression tests.
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const { makeElement } = require('./test_dom_helpers.cjs');
+
+async function testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode(source) {
+  const events = [];
+  let listener = null;
+  let finishedBarVisible = false;
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.attrs['contenteditable'] = 'true';
+
+  const sendBtn = makeElement('button');
+  sendBtn.attrs['aria-label'] = '发送消息';
+
+  const resp = makeElement('model-response');
+  const msgContent = makeElement('message-content');
+  msgContent.parentElement = resp;
+
+  const codeBlock = makeElement('code-block');
+  const langSpan = makeElement('span');
+  langSpan.textContent = '';
+  const preCode = makeElement('code');
+  preCode.textContent = '';
+  codeBlock.querySelector = (sel) => {
+    if (sel.includes('code-block-decoration')) return langSpan;
+    if (sel.includes('code')) return preCode;
+    return null;
+  };
+  msgContent.childNodes = [codeBlock];
+
+  const thumbBtn = makeElement('button');
+  thumbBtn.attrs['aria-label'] = '很棒的回答';
+  const spinnerEl = makeElement('mat-progress-spinner');
+  let isSpinning = true;
+
+  resp.querySelectorAll = (sel) => {
+    if (sel.includes('message-content')) return [msgContent];
+    if (sel.includes('mat-progress-spinner')) return isSpinning ? [spinnerEl] : [];
+    if (sel.includes('thumb-up-button') || sel.includes('很棒的回答')) return finishedBarVisible ? [thumbBtn] : [];
+    return [];
+  };
+  resp.querySelector = () => null;
+  resp.contains = (el) => el === spinnerEl || el === msgContent;
+
+  let responses = [];
+  sendBtn.click = () => {
+    responses = [resp];
+    // Poll 1: empty <code-block> mounted while stopVisible=false, spinning=true, !hasActionBar
+    setTimeout(() => {
+      preCode.textContent = 'import os\nimport weasyprint';
+    }, 90);
+    setTimeout(() => {
+      langSpan.textContent = 'python';
+      preCode.textContent = 'import os\nimport weasyprint\nBASE_CSS = """\n* { margin: 0; }\n"""';
+    }, 180);
+    setTimeout(() => {
+      isSpinning = false;
+      finishedBarVisible = true;
+    }, 260);
+  };
+
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        sendMessage(msg) {
+          if (msg && msg.type === 'BRIDGE_EVENT') events.push(msg.event);
+          return Promise.resolve();
+        },
+      },
+    },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'delete') { editor.innerText = ''; editor.textContent = ''; return true; }
+        if (cmd === 'insertText') { editor.innerText += val; editor.textContent += val; return true; }
+        return false;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('ql-editor')) return [editor];
+        if (sel.includes('发送')) return [sendBtn];
+        if (sel.includes('model-response')) return responses;
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app/5492fc4c1d97f960', pathname: '/app/5492fc4c1d97f960' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    MutationObserver: function MutationObserver() { this.observe = () => {}; this.disconnect = () => {}; },
+    setTimeout, clearTimeout, setInterval, clearInterval, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  listener({ type: 'BRIDGE_SEND_PROMPT', payload: { turnId: 'turn_code_stream_1', text: 'run', settleMs: 60 } }, {}, () => {});
+
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && !events.some((e) => e.type === 'TURN_DONE')) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  const deltas = events.filter((e) => e.type === 'STREAM_DELTA').map((e) => e.delta);
+  const combined = deltas.join('');
+  assert.equal((combined.match(/```/g) || []).length, 2, 'must emit exactly one opening and one closing fence: ' + JSON.stringify(deltas));
+  assert.ok(!combined.includes('```\n\n```'), 'empty <code-block> placeholder must not emit empty text card');
+  assert.ok(combined.includes('import weasyprint') && combined.includes('* { margin: 0; }'), 'code body must stay intact inside fence');
+}
+
+async function testTaskModeSendButtonInvariantAndSingleFileInput(source) {
+  let pasteCount = 0;
+  let fileInputChangeCount = 0;
+  let dropCount = 0;
+  let sendBtnReady = false;
+  const externalBlobImgs = [];
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.innerText = '';
+  editor.closest = () => formArea;
+  editor.focus = () => {};
+  editor.dispatchEvent = (ev) => {
+    if (ev && ev.type === 'paste') {
+      pasteCount++;
+      setTimeout(() => {
+        for (let i = 0; i < 4; i++) {
+          const im = makeElement('img');
+          im.src = 'blob:https://gemini.google.com/task-' + i;
+          im.closest = () => null;
+          externalBlobImgs.push(im);
+        }
+        sendBtnReady = true;
+      }, 100);
+    }
+    return true;
+  };
+
+  const inp1 = makeElement('input');
+  inp1.attrs.accept = 'image/*';
+  inp1.dispatchEvent = () => { fileInputChangeCount++; return true; };
+  const inp2 = makeElement('input');
+  inp2.dispatchEvent = () => { fileInputChangeCount++; return true; };
+
+  const formArea = makeElement('input-area-v2');
+  formArea.querySelectorAll = (sel) => (sel.includes('input[type="file"]') ? [inp1, inp2] : []);
+  formArea.dispatchEvent = (ev) => { if (ev && ev.type === 'drop') dropCount++; return true; };
+
+  const sendBtn = makeElement('button');
+  sendBtn.attrs['aria-label'] = '发送消息';
+
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage() { return Promise.resolve(); } } },
+    window: { getComputedStyle: (el) => el.style },
+    document: {
+      documentElement: makeElement('html'),
+      body: makeElement('body'),
+      querySelectorAll(sel) {
+        if (sel.includes('img[src^="blob:"]')) return externalBlobImgs;
+        if (sel.includes('发送')) return sendBtnReady ? [sendBtn] : [];
+        if (sel.includes('input[type="file"]')) return [inp1, inp2];
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app/94659e0631378bfd', pathname: '/app/94659e0631378bfd' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    File: class { constructor(p, n, o) { this.name = n; this.type = (o && o.type) || ''; } },
+    DataTransfer: class { constructor() { this.files = []; this.items = { add: (f) => this.files.push(f) }; } },
+    ClipboardEvent: function ClipboardEvent(t, o) { this.type = t; this.clipboardData = o && o.clipboardData; },
+    DragEvent: function DragEvent(t, o) { this.type = t; this.dataTransfer = o && o.dataTransfer; },
+    Event: function Event(t) { this.type = t; },
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    setTimeout, clearTimeout, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  const imgs = [1, 2, 3, 4].map((i) => ({ mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=', filename: `shot_${i}.png` }));
+  const ok = await context.__GWB_DOM__.attachImages(editor, imgs, 'turn_task_img_1', { cancelled: false });
+  assert.equal(ok, true, 'Task mode external blob thumbnails + Send button invariant must succeed on 1st paste');
+  assert.equal(pasteCount, 1, 'must paste exactly once');
+  assert.equal(fileInputChangeCount, 0, 'must NOT duplicate via file input after paste succeeded');
+  assert.equal(dropCount, 0, 'must NOT duplicate via drop after paste succeeded');
+}
+
+async function testActiveThinkingProgressExtendsTurnTimeout(source) {
+  const events = [];
+  let listener = null;
+  let stopVisible = false;
+  let responses = [];
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.attrs['contenteditable'] = 'true';
+  const sendBtn = makeElement('button');
+  sendBtn.attrs['aria-label'] = '发送';
+  const stopBtn = makeElement('button');
+  stopBtn.attrs['aria-label'] = '停止回答';
+
+  const resp = makeElement('model-response');
+  const thoughtP = makeElement('p');
+  thoughtP.textContent = 'Step 1: running unit tests';
+  const msgContent = makeElement('message-content');
+  msgContent.parentElement = resp;
+  msgContent.childNodes = [];
+  const thumbBtn = makeElement('button');
+  thumbBtn.attrs['aria-label'] = '很棒的回答';
+  let finished = false;
+
+  resp.querySelectorAll = (sel) => {
+    if (sel.includes('model-thoughts')) return [thoughtP];
+    if (sel.includes('message-content')) return [msgContent];
+    if (sel.includes('很棒的回答')) return finished ? [thumbBtn] : [];
+    return [];
+  };
+
+  sendBtn.click = () => {
+    stopVisible = true;
+    responses = [resp];
+    // turnTimeoutS = 0.22s (220ms); keep emitting new thinking progress every 100ms up to 440ms (> 2x timeout!)
+    setTimeout(() => { thoughtP.textContent = 'Step 1: running unit tests\nStep 2: running preflight'; }, 100);
+    setTimeout(() => { thoughtP.textContent = 'Step 1: running unit tests\nStep 2: running preflight\nStep 3: verifying gates'; }, 210);
+    setTimeout(() => { thoughtP.textContent = 'Step 1: running unit tests\nStep 2: running preflight\nStep 3: verifying gates\nStep 4: summarizing'; }, 320);
+    setTimeout(() => {
+      stopVisible = false;
+      finished = true;
+      msgContent.childNodes = [{ nodeType: 3, nodeValue: '长任务全部门禁通过。' }];
+    }, 430);
+  };
+
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        sendMessage(msg) {
+          if (msg && msg.type === 'BRIDGE_EVENT') events.push(msg.event);
+          return Promise.resolve();
+        },
+      },
+    },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'delete') { editor.innerText = ''; editor.textContent = ''; return true; }
+        if (cmd === 'insertText') { editor.innerText += val; editor.textContent += val; return true; }
+        return false;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('ql-editor')) return [editor];
+        if (sel.includes('停止')) return stopVisible ? [stopBtn] : [];
+        if (sel.includes('发送')) return stopVisible ? [stopBtn] : [sendBtn];
+        if (sel.includes('model-response')) return responses;
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app/longtask1234', pathname: '/app/longtask1234' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    MutationObserver: function MutationObserver() { this.observe = () => {}; this.disconnect = () => {}; },
+    setTimeout, clearTimeout, setInterval, clearInterval, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  listener({ type: 'BRIDGE_SEND_PROMPT', payload: { turnId: 'turn_long_1', text: 'run long task', settleMs: 50, turnTimeoutS: 0.22 } }, {}, () => {});
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && !events.some((e) => e.type === 'TURN_DONE' || e.type === 'TURN_ERROR')) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  const done = events.find((e) => e.type === 'TURN_DONE');
+  const err = events.find((e) => e.type === 'TURN_ERROR');
+  assert.equal(err, undefined, 'active thinking progress must NOT time out: ' + JSON.stringify(err));
+  assert.ok(done && done.finalText.includes('长任务全部门禁通过'), 'long active task must finish cleanly');
+}
+
+module.exports = {
+  testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode,
+  testTaskModeSendButtonInvariantAndSingleFileInput,
+  testActiveThinkingProgressExtendsTurnTimeout,
+};
+
+if (require.main === module) {
+  const { loadBridgeDomSource } = require('./test_dom_helpers.cjs');
+  const source = loadBridgeDomSource();
+  (async () => {
+    await testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode(source);
+    await testTaskModeSendButtonInvariantAndSingleFileInput(source);
+    await testActiveThinkingProgressExtendsTurnTimeout(source);
+  })().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

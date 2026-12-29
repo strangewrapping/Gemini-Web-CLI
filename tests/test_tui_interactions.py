@@ -241,3 +241,90 @@ def test_project_memory_appends_below_prompt_and_skips_after_resume(tmp_path) ->
         limit=2,
     )
     assert [p["text"] for p in prev] == ["旧消息正文", "新消息正文"]
+
+
+def test_code_card_streamer_keeps_multiline_and_nested_fences_inside_collapsible_card():
+    from bridge import cli as cli_mod
+    from bridge.tui.code_cards import TuiMarkdownStreamer
+    from bridge.tui.transcript import TranscriptControl
+
+    tr = TranscriptControl(on_change=lambda: None)
+    blocks = []
+    st = TuiMarkdownStreamer(tr, cli_mod, code_blocks_store=blocks)
+
+    # 1) 8-line Python block with CSS `* {` and trailing closing fence without final newline
+    st.feed("```python\nimport os\nimport weasyprint\nBASE_CSS = '''\n* { margin: 0; }\n/* comment */\n'''\nprint(1)\nprint(2)\n```")
+    st.flush()
+    assert len(blocks) == 1
+    assert blocks[0]["lang"] == "python"
+    assert "```" not in blocks[0]["code"]
+    assert len(blocks[0]["code"].splitlines()) == 8
+    # All non-blank logical lines must belong to the code card block (zero spilled prose lines)
+    spilled = [
+        (i, tr._logical_blocks[i], "".join(t for _, t in frags))
+        for i, frags in enumerate(tr._logical_lines)
+        if "".join(t for _, t in frags).strip() and not (tr._logical_blocks[i] or "").startswith("code_")
+    ]
+    assert spilled == [], f"code lines leaked outside code card: {spilled}"
+
+    # 2) 4-backtick outer fence containing inner 3-backtick lines must stay in one card
+    st.feed("\n````markdown\nline1\n```python\nx = 1\n```\nline2\n````\n")
+    st.flush()
+    assert len(blocks) == 2
+    assert "```python" in blocks[1]["code"] and "line2" in blocks[1]["code"]
+
+
+def test_turn_engine_sliding_inactivity_timeout_allows_long_active_task(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from bridge import server
+    from bridge.srv.turn_engine import execute_web_turn
+
+    ext = server.ExtensionConnection(
+        ws=SimpleNamespace(send_text=AsyncMock()),
+        client_id="ext_long_1",
+        profile_id="default",
+        url="https://gemini.google.com/app/long1234",
+        editor_ready=True,
+    )
+    monkeypatch.setattr(server.state, "extensions", {"ext_long_1": ext})
+    monkeypatch.setattr(
+        server.state,
+        "config",
+        {
+            "profiles": {"active": "default", "items": {"default": {}}},
+            "stream": {"turn_timeout_s": 0.2, "max_turn_timeout_s": 2.0, "settle_ms": 50},
+            "mcp_prefix": {"mode": "manual"},
+        },
+    )
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(server.state, "record_usage_event", lambda *a, **kw: None)
+
+    async def _run_active():
+        async def _feeder():
+            for _ in range(30):
+                if server.state.active_turn_queues:
+                    break
+                await asyncio.sleep(0.01)
+            q = next(iter(server.state.active_turn_queues.values()))
+            for step in range(4):
+                await asyncio.sleep(0.11)
+                await q.put({"type": "THOUGHT_DELTA", "delta": f"step {step}\n"})
+            await asyncio.sleep(0.05)
+            await q.put({"type": "TURN_DONE", "finalText": "长任务完成"})
+
+        feeder_task = asyncio.create_task(_feeder())
+        evs = [ev async for ev in execute_web_turn(server.state, ext, "do long job", [], apply_prefix=False)]
+        await feeder_task
+        return evs
+
+    evs_ok = asyncio.run(_run_active())
+    assert any(e["kind"] == "done" and "长任务完成" in e["final_text"] for e in evs_ok)
+    assert not any(e["kind"] == "error" for e in evs_ok)
+
+    # Truly stalled task (zero events past turn_timeout_s + slack) must still time out cleanly
+    async def _run_stalled():
+        return [ev async for ev in execute_web_turn(server.state, ext, "stall job", [], apply_prefix=False)]
+
+    evs_stall = asyncio.run(_run_stalled())
+    assert any(e["kind"] == "error" and e["code"] == "timeout" for e in evs_stall)

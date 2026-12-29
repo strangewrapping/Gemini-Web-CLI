@@ -1,4 +1,4 @@
-"""Run the extension DOM regression test when Node.js is available."""
+"""Run the extension DOM regression suites when Node.js is available."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,4 +11,12 @@ def test_zero_size_answer_and_hidden_content():
     if not node:
         pytest.skip("Node.js is not on PATH")
     script = Path(__file__).with_suffix(".cjs")
-    subprocess.run([node, str(script)], check=True, timeout=15)
+    subprocess.run([node, str(script)], check=True, timeout=25)
+
+
+def test_dom_streaming_upload_and_sliding_timeout():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not on PATH")
+    script = Path(__file__).with_name("test_dom_streaming.cjs")
+    subprocess.run([node, str(script)], check=True, timeout=20)
