@@ -124,6 +124,21 @@ def _probe_healthz(local_url: str, tr: Dict[str, Any], *, force: bool = False) -
     return ok
 
 
+def count_lsm_tool_calls() -> int:
+    """Count total CallToolRequest entries in the active LSM process's lsm.err.log."""
+    root = _lsm_root()
+    if root is None:
+        return 0
+    log_path = root / "logs" / "lsm.err.log"
+    try:
+        if not log_path.is_file():
+            return 0
+        raw = log_path.read_bytes()
+    except OSError:
+        return 0
+    return raw.count(b"CallToolRequest")
+
+
 def _refresh_from_lsm_log(root: Path, pid: int, tr: Dict[str, Any]) -> None:
     log_path = root / "logs" / "lsm.err.log"
     try:

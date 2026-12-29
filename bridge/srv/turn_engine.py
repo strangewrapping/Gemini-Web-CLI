@@ -14,7 +14,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from bridge.gemini_sse import estimate_tokens
 
 from .config_helpers import _extract_conv_id
-from .mcp_health import should_auto_attach_mcp
+from .mcp_health import count_lsm_tool_calls, should_auto_attach_mcp
 from .state import ExtensionConnection
 
 logger = logging.getLogger("gemini_bridge")
@@ -129,6 +129,8 @@ async def execute_web_turn(
 
     in_tokens = estimate_tokens(prompt_text) + len(images) * 258
     out_text_acc = ""
+    thought_acc = ""
+    lsm_calls_before = count_lsm_tool_calls()
     saved_media_recs: List[Dict[str, Any]] = []
     srv = sys.modules.get("bridge.server")
     open_local_fn = getattr(srv, "open_local_path", None) if srv is not None else None
@@ -190,6 +192,7 @@ async def execute_web_turn(
             elif ev_type == "THOUGHT_DELTA":
                 awaiting_approval = False
                 if ev.get("delta"):
+                    thought_acc += str(ev["delta"])
                     yield {"kind": "thought", "text": ev["delta"]}
             elif ev_type == "STREAM_DELTA":
                 awaiting_approval = False
@@ -253,7 +256,16 @@ async def execute_web_turn(
                 return
             elif ev_type == "TURN_DONE":
                 final_text = ev.get("finalText") or out_text_acc
-                tool_cards = int(ev.get("toolCards") or 0)
+                dom_tool_cards = int(ev.get("toolCards") or 0)
+                lsm_calls_after = count_lsm_tool_calls()
+                lsm_turn_calls = (
+                    max(0, lsm_calls_after - lsm_calls_before)
+                    if lsm_calls_after >= lsm_calls_before
+                    else lsm_calls_after
+                )
+                thought_steps = len({ln.strip() for ln in thought_acc.splitlines() if ln.strip()})
+                mcp_tool_calls = max(dom_tool_cards, lsm_turn_calls)
+                context_tool_units = max(mcp_tool_calls, (thought_steps // 2 if thought_steps >= 6 else 0))
                 if ev.get("activeModel"):
                     ext.active_model = str(ev["activeModel"])
 
@@ -266,7 +278,7 @@ async def execute_web_turn(
                     img_lines = ["\n"] + [f"[Generated Image {i}]({r['file_url']})" for i, r in enumerate(saved_media_recs, 1)]
                     yield {"kind": "delta", "text": "\n".join(img_lines) + "\n"}
 
-                out_tokens = estimate_tokens(final_text)
+                out_tokens = estimate_tokens(final_text) + (estimate_tokens(thought_acc) if thought_acc.strip() else 0)
                 raw_turn_url = str(ev.get("url") or "").strip()
                 if raw_turn_url:
                     ext.url = raw_turn_url
@@ -274,14 +286,14 @@ async def execute_web_turn(
                         state.bind_session_conversation(raw_turn_url, profile_id=ext.profile_id, restore=True)
                 if count_in_session:
                     state.session.turn_count += 1
-                    state.session.tool_card_count += tool_cards
+                    state.session.tool_card_count += context_tool_units
                     state.session.est_input_tokens += in_tokens
                     state.session.est_output_tokens += out_tokens
                     state.session.last_error = ""
                     state.record_usage_event(
                         profile_id=ext.profile_id or state.active_profile_id(),
                         model_label=ext.active_model or model_alias,
-                        tool_cards=tool_cards, est_in=in_tokens, est_out=out_tokens,
+                        tool_cards=context_tool_units, est_in=in_tokens, est_out=out_tokens,
                     )
 
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
@@ -289,7 +301,8 @@ async def execute_web_turn(
                 yield {
                     "kind": "done",
                     "final_text": final_text,
-                    "tool_cards": tool_cards,
+                    "tool_cards": mcp_tool_calls,
+                    "context_tool_units": context_tool_units,
                     "in_tokens": in_tokens,
                     "out_tokens": out_tokens,
                     "source_chips_count": int(ev.get("sourceChipsCount") or 0),
