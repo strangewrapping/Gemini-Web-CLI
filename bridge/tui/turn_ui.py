@@ -143,6 +143,7 @@ def emit_settlement_and_hints(
     done_clock = time.strftime("%H:%M:%S")
     in_tok = int((last_usage_meta or {}).get("promptTokenCount") or estimate_tokens(prepared))
     out_tok = int((last_usage_meta or {}).get("candidatesTokenCount") or estimate_tokens(ans_md))
+    tool_cnt = int((last_usage_meta or {}).get("toolCardCount") or 0)
     tot_tok = int((last_usage_meta or {}).get("totalTokenCount") or (in_tok + out_tok))
     is_light = sess.cli_mod.get_ui_theme() == "light"
     is_en = get_language() == "en"
@@ -152,7 +153,14 @@ def emit_settlement_and_hints(
         done_badge = " ✓ Done " if is_en else " ✓ 任务已完成 "
     dur_lbl = dur_str if is_en else f"耗时 {dur_str}"
     tok_lbl = f"~{tot_tok:,} tok" if is_en else f"本轮 ~{tot_tok:,} tok"
-    io_lbl = f"(in {in_tok:,} / out {out_tok:,})" if is_en else f"(入 {in_tok:,} / 出 {out_tok:,})"
+    if tool_cnt > 0:
+        io_lbl = (
+            f"(in {in_tok:,} / out {out_tok:,} / {tool_cnt} tools)"
+            if is_en
+            else f"(入 {in_tok:,} / 出 {out_tok:,} / 工具 {tool_cnt} 次)"
+        )
+    else:
+        io_lbl = f"(in {in_tok:,} / out {out_tok:,})" if is_en else f"(入 {in_tok:,} / 出 {out_tok:,})"
     if is_light:
         badge_ansi = "1;38;2;180;83;9;48;2;254;243;199" if had_error else "1;38;2;4;120;87;48;2;220;252;231"
         line = (

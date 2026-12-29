@@ -482,3 +482,68 @@ def test_mcp_preflight_workspace_mismatch_and_resumed_cd_memory_isolation(tmp_pa
     monkeypatch.setattr(server, "LAST_SESSION_PATH", tmp_path / "last_session.json")
     server.state.record_last_session("default", "https://gemini.google.com/app/conv_ws_1", "MoviePick", turns=4, workspace_root=r"E:\MoviePick-java")
     assert server.state.get_conversation_workspace("default", "conv_ws_1") == r"E:\MoviePick-java"
+
+
+def test_task_mode_context_accounts_for_lsm_tool_calls_and_thought_steps(tmp_path, monkeypatch):
+    from bridge.srv.turn_engine import execute_web_turn
+
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    err_log = logs_dir / "lsm.err.log"
+    err_log.write_text("INFO: Processing request of type CallToolRequest\n" * 4, encoding="utf-8")
+
+    ext = server.ExtensionConnection(
+        ws=SimpleNamespace(send_text=AsyncMock()),
+        client_id="ext_task_ctx",
+        profile_id="default",
+        url="https://gemini.google.com/app/conv_task_ctx",
+        active_model="Neon",
+        chat_mode="Task",
+        editor_ready=True,
+    )
+    monkeypatch.setattr(server.state, "extensions", {"ext_task_ctx": ext})
+    monkeypatch.setattr(
+        server.state,
+        "config",
+        {
+            "profiles": {"active": "default", "items": {"default": {}}},
+            "stream": {"turn_timeout_s": 5.0, "settle_ms": 50},
+            "mcp_prefix": {"mode": "manual"},
+        },
+    )
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(server.state, "record_usage_event", lambda *a, **kw: None)
+    server.state.session.reset()
+
+    async def _run_turn(lsm_delta: int, steps: int, dom_cards: int):
+        async def _feeder():
+            for _ in range(30):
+                if server.state.active_turn_queues:
+                    break
+                await asyncio.sleep(0.01)
+            q = next(iter(server.state.active_turn_queues.values()))
+            if lsm_delta > 0:
+                with err_log.open("a", encoding="utf-8") as fh:
+                    fh.write("INFO: Processing request of type CallToolRequest\n" * lsm_delta)
+            for i in range(steps):
+                await q.put({"type": "THOUGHT_DELTA", "delta": f"Step {i}: editing and verifying code\n"})
+            await q.put({"type": "TURN_DONE", "finalText": "实验台导出功能已实现并通过门禁。", "toolCards": dom_cards, "url": ext.url})
+
+        ft = asyncio.create_task(_feeder())
+        evs = [ev async for ev in execute_web_turn(server.state, ext, "实现导出功能", [], apply_prefix=False)]
+        await ft
+        return [e for e in evs if e["kind"] == "done"][-1]
+
+    # Case 1: Task mode with 33 LSM CallToolRequests + 24 thought steps + only 1 DOM card
+    done1 = asyncio.run(_run_turn(lsm_delta=33, steps=24, dom_cards=1))
+    assert done1["tool_cards"] == 33
+    assert done1["context_tool_units"] == 33
+    assert server.state.session.tool_card_count == 33
+    assert server.state.session.total_est_tokens(2000) > 66000
+
+    # Case 2: Pure cloud Task turn (0 LSM calls, 0 DOM cards, 20 trajectory steps)
+    done2 = asyncio.run(_run_turn(lsm_delta=0, steps=20, dom_cards=0))
+    assert done2["tool_cards"] == 0, "must NOT falsely mark MCP calls when lsm_delta=0 and dom_cards=0"
+    assert done2["context_tool_units"] == 10
+    assert server.state.session.tool_card_count == 43

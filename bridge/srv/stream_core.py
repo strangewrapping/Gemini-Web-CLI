@@ -295,7 +295,17 @@ async def stream_turn_chunks(
                         mark_mcp_warm(state, conv_id=str(ev.get("conversation_url") or ext.url or ""))
 
                     in_t, out_t = int(ev.get("in_tokens") or 0), int(ev.get("out_tokens") or 0)
-                    usage_meta = {"promptTokenCount": in_t, "candidatesTokenCount": out_t, "totalTokenCount": in_t + out_t}
+                    ctx_tools = int(ev.get("context_tool_units") if ev.get("context_tool_units") is not None else (ev.get("tool_cards") or 0))
+                    cg_u = state.config.get("context_guard") or {}
+                    t_per_u = int(cg_u.get("est_tokens_per_tool_card") or 2000)
+                    tool_tok = ctx_tools * t_per_u
+                    usage_meta = {
+                        "promptTokenCount": in_t,
+                        "candidatesTokenCount": out_t,
+                        "toolCardCount": ctx_tools,
+                        "toolTokens": tool_tok,
+                        "totalTokenCount": in_t + out_t + tool_tok,
+                    }
                     await apply_post_turn_lifecycle(
                         state, ext, lifecycle_options=lifecycle_options, ephemeral_started_fresh=ephemeral_started_fresh,
                         pre_turn_conv_id=pre_turn_conv_id, post_conv_url=str(ev.get("turn_done_url") or ""),
