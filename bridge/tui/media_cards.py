@@ -8,12 +8,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
+from prompt_toolkit.formatted_text import ANSI, to_formatted_text
 from prompt_toolkit.utils import get_cwidth
 
 from bridge.i18n import get_language
 
 from .image_render import render_image_to_halfblocks
-from .retheme import fit_ansi_to_width
+from .retheme import fit_ansi_to_width, sanitize_ansi_for_pt
 
 _FILE_ICON_THEMES: Dict[str, Tuple[str, str, str, str]] = {
     ".pdf": ("PD", "PDF 文档", "PDF Document", "239;68;68"),
@@ -35,6 +36,26 @@ _FILE_ICON_THEMES: Dict[str, Tuple[str, str, str, str]] = {
 
 def _disp_width(text: str) -> int:
     return sum(max(1, get_cwidth(ch)) for ch in text)
+
+
+def _rendered_plain(ansi_line: str) -> str:
+    return "".join(txt for _, txt in to_formatted_text(ANSI(sanitize_ansi_for_pt(ansi_line))))
+
+
+def _char_span_in_ansi(
+    ansi_line: str, needle: str, *, from_right: bool = False, pad: int = 0
+) -> Optional[Tuple[int, int]]:
+    """Return exact (start_char_idx, end_char_idx) matching prompt_toolkit Window.mouse_handler()."""
+    if not needle:
+        return None
+    plain = _rendered_plain(ansi_line)
+    pos = plain.rfind(needle) if from_right else plain.find(needle)
+    if pos < 0:
+        return None
+    end = pos + len(needle) - 1
+    if pad > 0:
+        return (max(1, pos - pad), min(max(0, len(plain) - 2), end + pad))
+    return (pos, end)
 
 
 def _clip_plain(text: str, max_cols: int) -> str:
@@ -85,7 +106,16 @@ def _card_palette(is_light: bool) -> Dict[str, Any]:
 def _post_media_api(sess: Any, endpoint: str, payload: Dict[str, Any], timeout: float) -> Tuple[int, Dict[str, Any]]:
     with httpx.Client(trust_env=False) as client:
         r = client.post(f"{sess.base_url}{endpoint}", json=payload, timeout=timeout)
-    return r.status_code, (r.json() if r.status_code == 200 else {})
+    try:
+        parsed = r.json()
+        data = parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        data = {}
+    return r.status_code, data
+
+
+def _api_error_text(code: int, data: Dict[str, Any]) -> str:
+    return str(data.get("error") or data.get("detail") or f"HTTP {code}")
 
 
 def _open_path_via_bridge(sess: Any, path_str: str) -> None:
@@ -96,7 +126,7 @@ def _open_path_via_bridge(sess: Any, path_str: str) -> None:
                 tag = "已在资源管理器中定位" if data.get("revealed") else "已打开"
                 sess.show_toast(f"✓ {tag}: {Path(path_str).name}")
             else:
-                sess.show_toast(f"打开失败: {data.get('error') or f'HTTP {code}'}")
+                sess.show_toast(f"打开失败: {_api_error_text(code, data)}")
         except Exception as exc:
             sess.show_toast(f"打开失败: {exc}")
 
@@ -175,19 +205,20 @@ def emit_image_preview_card(sess: Any, item: Dict[str, Any]) -> str:
             f"{pal['b_fg']}│\033[0m{pal['bg']} {pal['lbl']}▣ {title_txt}{pal['meta']}{meta_plain}"
             f"{' ' * gap_n}{pal['btn']}{open_lbl}\033[0m{pal['bg']} {dl_sgr}{dl_lbl}\033[0m{pal['bg']} {pal['b_fg']}│\033[0m"
         )
-        open_c0 = 1 + left_w + gap_n
-        open_c1 = open_c0 + _disp_width(open_lbl) - 1
-        dl_c0 = open_c1 + 2
-        dl_c1 = dl_c0 + _disp_width(dl_lbl) - 1
 
         top_b = f"{pal['b_fg']}╭{'─' * inner_w}╮\033[0m"
         mid_b = f"{pal['b_fg']}├{'─' * inner_w}┤\033[0m"
         bot_b = f"{pal['b_fg']}╰{'─' * inner_w}╯\033[0m"
 
         out_lines: List[str] = [top_b, hdr_row, mid_b]
-        rel_actions: Dict[int, List[Tuple[int, int, Callable[[], None]]]] = {
-            1: [(open_c0, open_c1, _do_open), (dl_c0, dl_c1, _do_download)]
-        }
+        hdr_acts: List[Tuple[int, int, Callable[[], None]]] = []
+        open_span = _char_span_in_ansi(hdr_row, open_lbl, from_right=True)
+        dl_span = _char_span_in_ansi(hdr_row, dl_lbl, from_right=True)
+        if open_span is not None:
+            hdr_acts.append((open_span[0], open_span[1], _do_open))
+        if dl_span is not None:
+            hdr_acts.append((dl_span[0], dl_span[1], _do_download))
+        rel_actions: Dict[int, List[Tuple[int, int, Callable[[], None]]]] = {1: hdr_acts}
 
         if card_state["pixel_lines"]:
             for pl in card_state["pixel_lines"]:
@@ -200,23 +231,25 @@ def emit_image_preview_card(sess: Any, item: Dict[str, Any]) -> str:
 
         toggle_lbl = ("▴ Collapse" if card_state["expanded"] else "▾ Expand") if is_en else ("▴ 收起预览" if card_state["expanded"] else "▾ 放大预览")
         sep1 = "  ·  "
-        t_w = _disp_width(toggle_lbl)
-        foot_acts: List[Tuple[int, int, Callable[[], None]]] = [(2, 3 + t_w, _do_toggle)]
-        c_pos = 3 + t_w + _disp_width(sep1)
         if card_state["saved_path"]:
             f_open = f"[↗] {Path(card_state['saved_path']).name}"
+            f_save = ""
             foot_ansi = f"{pal['btn']}{toggle_lbl}{pal['meta']}{sep1}{pal['btn_ok']}{f_open}"
-            foot_acts.append((c_pos - 1, c_pos + _disp_width(f_open), _do_open))
         else:
             f_open = "[↗] Open" if is_en else "[↗] 看原图"
             f_save = "[↓] Save" if is_en else "[↓] 存至下载"
             foot_ansi = f"{pal['btn']}{toggle_lbl}{pal['meta']}{sep1}{pal['btn']}{f_open}  {dl_sgr}{f_save}"
-            o1 = c_pos + _disp_width(f_open) - 1
-            s0 = o1 + 3
-            foot_acts.extend([(c_pos - 1, o1 + 1, _do_open), (s0 - 1, s0 + _disp_width(f_save), _do_download)])
         foot_fitted = fit_ansi_to_width(" " + foot_ansi, content_w, pal["bg"], pal["meta"])
+        foot_row = f"{pal['b_fg']}│\033[0m{pal['bg']} {foot_fitted} \033[0m{pal['b_fg']}│\033[0m"
         foot_idx = len(out_lines)
-        out_lines.append(f"{pal['b_fg']}│\033[0m{pal['bg']} {foot_fitted} \033[0m{pal['b_fg']}│\033[0m")
+        out_lines.append(foot_row)
+        foot_acts: List[Tuple[int, int, Callable[[], None]]] = []
+        for lbl, cb in ((toggle_lbl, _do_toggle), (f_open, _do_open), (f_save, _do_download)):
+            if not lbl:
+                continue
+            sp = _char_span_in_ansi(foot_row, lbl)
+            if sp is not None:
+                foot_acts.append((sp[0], sp[1], cb))
         rel_actions[foot_idx] = foot_acts
         out_lines.append(bot_b)
 
@@ -246,7 +279,7 @@ def emit_image_preview_card(sess: Any, item: Dict[str, Any]) -> str:
                     card_state["saved_path"] = str(data["saved_path"])
                     sess.show_toast(f"✓ 已保存到下载文件夹: {Path(card_state['saved_path']).name}")
                 else:
-                    sess.show_toast(f"保存失败: {data.get('error') or f'HTTP {code}'}")
+                    sess.show_toast(f"保存失败: {_api_error_text(code, data)}")
             except Exception as exc:
                 sess.show_toast(f"保存失败: {exc}")
             finally:
@@ -330,8 +363,6 @@ def emit_file_download_card(sess: Any, item: Dict[str, Any]) -> str:
         left1_w = 4 + 2 + _disp_width(name_clipped)
         gap1 = max(1, content_w - left1_w - btn_w)
         row1_body = f"{icon_top}{pal['bg']}  {pal['lbl']}{name_clipped}{' ' * gap1}{btn_sgr}{btn_txt}\033[0m{pal['bg']}"
-        btn_c0 = 2 + left1_w + gap1
-        btn_c1 = btn_c0 + btn_w - 1
 
         kind_lbl = en_kind if is_en else zh_kind
         sz_part = f" · {card_state['size_text']}" if card_state["size_text"] else ""
@@ -360,18 +391,17 @@ def emit_file_download_card(sess: Any, item: Dict[str, Any]) -> str:
 
         top_b = f"{pal['b_fg']}╭{'─' * inner_w}╮\033[0m"
         bot_b = f"{pal['b_fg']}╰{'─' * inner_w}╯\033[0m"
-        out_lines = [
-            top_b,
-            f"{pal['b_fg']}│\033[0m{pal['bg']} {row1_body} \033[0m{pal['b_fg']}│\033[0m",
-            f"{pal['b_fg']}│\033[0m{pal['bg']} {row2_body} \033[0m{pal['b_fg']}│\033[0m",
-            f"{pal['b_fg']}│\033[0m{pal['bg']} {row3_body} \033[0m{pal['b_fg']}│\033[0m",
-            bot_b,
-        ]
-        rel_actions: Dict[int, List[Tuple[int, int, Callable[[], None]]]] = {
-            1: [(btn_c0, btn_c1, _on_primary_click)],
-        }
+        row1_line = f"{pal['b_fg']}│\033[0m{pal['bg']} {row1_body} \033[0m{pal['b_fg']}│\033[0m"
+        row2_line = f"{pal['b_fg']}│\033[0m{pal['bg']} {row2_body} \033[0m{pal['b_fg']}│\033[0m"
+        row3_line = f"{pal['b_fg']}│\033[0m{pal['bg']} {row3_body} \033[0m{pal['b_fg']}│\033[0m"
+        out_lines = [top_b, row1_line, row2_line, row3_line, bot_b]
+        rel_actions: Dict[int, List[Tuple[int, int, Callable[[], None]]]] = {}
+        btn_span = _char_span_in_ansi(row1_line, btn_txt, from_right=True, pad=1)
+        if btn_span is not None:
+            rel_actions[1] = [(btn_span[0], btn_span[1], _on_primary_click)]
         if st in {"done", "local"} and card_state["local_path"]:
-            rel_actions[3] = [(2, content_w + 1, _do_open_local)]
+            row3_len = len(_rendered_plain(row3_line))
+            rel_actions[3] = [(2, max(2, row3_len - 2), _do_open_local)]
 
         sess.transcript.upsert_block(block_id, out_lines, rel_actions)
 
@@ -412,7 +442,7 @@ def emit_file_download_card(sess: Any, item: Dict[str, Any]) -> str:
                     sess.show_toast(f"✓ 下载完成: {Path(saved).name}")
                 else:
                     card_state["status"] = "error"
-                    card_state["error"] = str(data.get("error") or f"HTTP {code}")
+                    card_state["error"] = _api_error_text(code, data)
                     sess.show_toast(f"下载失败: {card_state['error']}")
             except Exception as exc:
                 card_state["status"] = "error"

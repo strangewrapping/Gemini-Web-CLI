@@ -14,9 +14,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from prompt_toolkit.data_structures import Point
+from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 
 from bridge import server as srv
 from bridge.srv import ws_extension as ws_ext_mod
+from bridge.tui import media_cards as media_cards_mod
 from bridge.tui.image_render import render_image_to_halfblocks
 from bridge.tui.media_cards import emit_file_download_card, emit_image_preview_card
 from bridge.tui.transcript import TranscriptControl
@@ -114,6 +117,88 @@ def test_image_and_file_cards_render_and_register_clickable_actions(tmp_path: Pa
     assert "季度汇报.pptx" in all_text
     assert "PP" in all_text
     assert "[↓ 下载]" in all_text
+
+
+def _click_transcript_char(tr: TranscriptControl, row_idx: int, char_idx: int) -> None:
+    """Simulate a real prompt_toolkit left click using Window.mouse_handler() character indices."""
+    tr.create_content(tr.last_width, 40)
+    view_y = row_idx - tr._scroll_top
+    for ev_type in (MouseEventType.MOUSE_DOWN, MouseEventType.MOUSE_UP):
+        tr.mouse_handler(
+            MouseEvent(
+                position=Point(x=char_idx, y=view_y),
+                event_type=ev_type,
+                button=MouseButton.LEFT,
+                modifiers=frozenset(),
+            )
+        )
+
+
+def test_cjk_card_button_clicks_match_prompt_toolkit_char_indices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sess = _make_fake_sess("light")
+    sess.transcript._last_width = 120
+    calls: List[tuple[str, Dict[str, Any]]] = []
+    done_ev = threading.Event()
+    saved_mp4 = tmp_path / "3_演示视频_MoviePick-Lite真实使用演示.mp4"
+    saved_mp4.write_bytes(b"mp4data")
+
+    def fake_post(_sess: Any, endpoint: str, payload: Dict[str, Any], _timeout: float):
+        calls.append((endpoint, dict(payload)))
+        done_ev.set()
+        if endpoint == "/api/media/download-remote":
+            return 200, {"ok": True, "local_path": str(saved_mp4), "size_bytes": 7}
+        if endpoint == "/api/media/save-to-downloads":
+            return 200, {"ok": True, "saved_path": str(tmp_path / "saved.png")}
+        return 200, {"ok": True}
+
+    monkeypatch.setattr(media_cards_mod, "_post_media_api", fake_post)
+
+    # 1) File download card with 10 CJK chars in filename: [↓ 下载] must fire on exact char index
+    emit_file_download_card(
+        sess,
+        {
+            "filename": "3_演示视频_MoviePick-Lite真实使用演示.mp4",
+            "ext": ".mp4",
+            "url": "https://storage.googleapis.com/demo/demo.mp4",
+            "source_type": "url",
+        },
+    )
+    plain_rows = ["".join(txt for _, txt in ln) for ln in sess.transcript._logical_lines]
+    file_row_idx = next(i for i, txt in enumerate(plain_rows) if "[↓ 下载]" in txt)
+    btn_char_idx = plain_rows[file_row_idx].rfind("[↓ 下载]")
+    assert btn_char_idx >= 0
+    # Click right on the Chinese char '下' inside '[↓ 下载]'
+    _click_transcript_char(sess.transcript, file_row_idx, btn_char_idx + 3)
+    assert done_ev.wait(timeout=3.0), "Clicking [↓ 下载] on CJK filename did not trigger download!"
+    assert calls[0][0] == "/api/media/download-remote"
+    assert calls[0][1]["url"] == "https://storage.googleapis.com/demo/demo.mp4"
+
+    # 2) Image preview card with CJK alt: header [↗]/[↓] and footer [↗] 看原图 / [↓] 存至下载 must all hit
+    img_path = tmp_path / "chart.png"
+    img_path.write_bytes(_make_png(8, 6, lambda _x, _y: (80, 160, 240, 255)))
+    emit_image_preview_card(sess, {"path": str(img_path), "alt": "销售趋势图", "size_bytes": img_path.stat().st_size})
+    plain_rows = ["".join(txt for _, txt in ln) for ln in sess.transcript._logical_lines]
+    hdr_idx = next(i for i, txt in enumerate(plain_rows) if "销售趋势图" in txt and "[↗]" in txt)
+    foot_idx = next(i for i, txt in enumerate(plain_rows) if "[↗] 看原图" in txt and "[↓] 存至下载" in txt)
+
+    done_ev.clear()
+    _click_transcript_char(sess.transcript, hdr_idx, plain_rows[hdr_idx].rfind("[↗]") + 1)
+    assert done_ev.wait(timeout=3.0), "Header [↗] did not trigger open-path!"
+    assert calls[-1][0] == "/api/media/open-path"
+
+    done_ev.clear()
+    _click_transcript_char(sess.transcript, foot_idx, plain_rows[foot_idx].find("[↗] 看原图") + 4)
+    assert done_ev.wait(timeout=3.0), "Footer [↗] 看原图 did not trigger open-path!"
+    assert calls[-1][0] == "/api/media/open-path"
+
+    done_ev.clear()
+    _click_transcript_char(sess.transcript, foot_idx, plain_rows[foot_idx].find("[↓] 存至下载") + 4)
+    assert done_ev.wait(timeout=3.0), "Footer [↓] 存至下载 did not trigger save-to-downloads!"
+    assert calls[-1][0] == "/api/media/save-to-downloads"
+
+    assert media_cards_mod._api_error_text(503, {"detail": "Extension not connected."}) == "Extension not connected."
 
 
 def test_sse_emits_media_and_file_output_and_media_routes_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
