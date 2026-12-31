@@ -17,7 +17,7 @@
     chrome.runtime &&
     typeof chrome.runtime.getManifest === 'function' &&
     chrome.runtime.getManifest().version
-  ) || '1.3.26';
+  ) || '1.3.27';
   const EXT_VERSION = MANIFEST_VERSION + '-bridge';
 
   const CONTENT_SCRIPT_FILES = [
@@ -53,7 +53,7 @@
     thinkingLevel: '',
     availableModels: [],
     availableThinkingLevels: [],
-    chatMode: 'Chat'
+    chatMode: ''
   };
 
   function log() {
@@ -383,6 +383,7 @@
         if (sender.tab.url) lastTabInfo.url = sender.tab.url;
         if (Number.isInteger(sender.tab.id) && ev.tabId == null) ev.tabId = sender.tab.id;
       }
+      if (ev.chatMode) lastTabInfo.chatMode = String(ev.chatMode);
       if (ev.type === 'TAB_READY') {
         if (ev.activeModel) lastTabInfo.activeModel = ev.activeModel;
         if (Array.isArray(ev.availableModels) && ev.availableModels.length) lastTabInfo.availableModels = ev.availableModels;

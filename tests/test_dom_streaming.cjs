@@ -545,6 +545,57 @@ async function testHistoricalToolCardsExcludedFromCurrentTurnCount(source) {
   assert.equal(done.toolCards, 0, 'historical tool-call-cards from earlier turns MUST NOT be counted in current turn');
 }
 
+function testHiddenWindowChatModeAndThoughtExtraction(source) {
+  const zeroRect = () => ({ width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0 });
+  const chatBtn = makeElement('button');
+  chatBtn.textContent = 'Chat';
+  chatBtn.getBoundingClientRect = zeroRect;
+  const taskWrap = makeElement('mat-button-toggle');
+  taskWrap.className = 'mat-button-toggle-checked';
+  const taskBtn = makeElement('button');
+  taskBtn.textContent = 'Task';
+  taskBtn.parentElement = taskWrap;
+  taskBtn.closest = (sel) => (sel.includes('mat-button-toggle') ? taskWrap : (sel.includes('button') ? taskBtn : null));
+  taskBtn.getBoundingClientRect = zeroRect;
+  chatBtn.closest = (sel) => (sel.includes('button') ? chatBtn : null);
+
+  const resp = makeElement('model-response');
+  const stepLine = makeElement('div');
+  stepLine.textContent = '在主入口引入背包管理器与新DOM引用';
+  stepLine.parentElement = resp;
+  stepLine.getBoundingClientRect = zeroRect;
+  resp.querySelectorAll = (sel) => (sel.includes('div') ? [stepLine] : []);
+  resp.querySelector = () => null;
+
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage() { return Promise.resolve(); } } },
+    window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'rgba(0, 0, 0, 0)' }) },
+    document: {
+      documentElement: {},
+      querySelectorAll(sel) {
+        if (sel.includes('mat-button-toggle')) return [chatBtn, taskBtn];
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app', pathname: '/app' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4 },
+    setTimeout() {},
+  };
+  vm.runInNewContext(source, context);
+  const { findChatModeButtons, getActiveChatMode, extractThinkingText } = context.__GWB_DOM__;
+
+  const btns = findChatModeButtons();
+  assert.ok(btns.chat && btns.task, 'hidden window (0x0 rect) must still find Chat and Task mode buttons via isCssVisible');
+  assert.equal(getActiveChatMode(), 'Task', 'active Task button must be detected via parent mat-button-toggle-checked');
+
+  taskWrap.className = '';
+  assert.equal(getActiveChatMode(), '', 'indeterminate mode buttons must return empty string instead of guessing Chat');
+
+  const thought = extractThinkingText(resp);
+  assert.ok(thought.includes('在主入口引入背包管理器与新DOM引用'), 'hidden window must extract CSS-visible thought step lines');
+}
+
 module.exports = {
   testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode,
   testTaskModeSendButtonInvariantAndSingleFileInput,
@@ -552,6 +603,7 @@ module.exports = {
   testProbeMcpChipAndStrictMissingAbortsBeforeSend,
   testNestedFenceCodeBlockAndDeltaLineTailFallback,
   testHistoricalToolCardsExcludedFromCurrentTurnCount,
+  testHiddenWindowChatModeAndThoughtExtraction,
 };
 
 if (require.main === module) {
@@ -564,6 +616,7 @@ if (require.main === module) {
     await testProbeMcpChipAndStrictMissingAbortsBeforeSend(source);
     testNestedFenceCodeBlockAndDeltaLineTailFallback(source);
     await testHistoricalToolCardsExcludedFromCurrentTurnCount(source);
+    testHiddenWindowChatModeAndThoughtExtraction(source);
   })().catch((err) => {
     console.error(err);
     process.exit(1);

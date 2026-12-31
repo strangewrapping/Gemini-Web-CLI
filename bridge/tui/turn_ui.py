@@ -23,6 +23,12 @@ _REFUSAL_RE = re.compile(
 )
 
 
+_THOUGHT_NOISE_RE = re.compile(
+    r"^(?:正在连接|connecting to|connected to|local\s*shell\s*mcp)\b",
+    re.IGNORECASE,
+)
+
+
 def is_canned_refusal(text: str) -> bool:
     s = (text or "").strip()
     return bool(s and len(s) <= 180 and _REFUSAL_RE.search(s))
@@ -39,6 +45,46 @@ def record_thought_steps(thought_buf: str) -> List[str]:
             seen.add(ln)
             steps.append(ln)
     return steps
+
+
+def render_thought_milestone_lines(
+    steps: List[str],
+    *,
+    is_light: bool,
+    is_en: bool,
+    truncate_fn: Any,
+    max_visible: int = 12,
+) -> List[str]:
+    """Render a live rolling window of the latest thought milestones."""
+    filtered = [s for s in steps if s and not _THOUGHT_NOISE_RE.match(s)]
+    if not filtered:
+        return []
+    c_m = "\033[38;2;124;58;237m  · \033[38;2;100;100;110m" if is_light else "\033[38;2;168;85;247m  · \033[38;2;148;163;184m"
+    c_dim = "\033[38;2;113;113;122m" if is_light else "\033[38;2;100;116;139m"
+    lines: List[str] = []
+    if len(filtered) > max_visible:
+        hidden_n = len(filtered) - max_visible
+        hdr = (
+            f"  … {hidden_n} earlier steps collapsed (latest {max_visible} · Ctrl+T expand all)"
+            if is_en
+            else f"  … 已折叠前面 {hidden_n} 步（实时同步最新 {max_visible} 步 · Ctrl+T 展开全部）"
+        )
+        lines.append(f"{c_dim}{hdr}\033[0m")
+        visible = filtered[-max_visible:]
+    else:
+        visible = filtered
+    for st in visible:
+        short_m = truncate_fn(st, 86)
+        lines.append(f"{c_m}{short_m}\033[0m")
+    return lines
+
+
+def format_lsm_busy_detail(call_count: int, last_thought: str = "") -> str:
+    base = f"Local Shell Mcp #{call_count}"
+    th = str(last_thought or "").strip()
+    if th and not _THOUGHT_NOISE_RE.match(th):
+        return f"{base} · {th}"
+    return base
 
 
 def emit_tool_event(sess: Any, b_ev: Dict[str, Any], started_at: float, emitted_tool_keys: set[str]) -> None:
@@ -214,11 +260,13 @@ def start_lsm_status_watcher(sess: Any, stop_ev: threading.Event) -> None:
                         call_count += 1
                         with sess.busy_lock:
                             sess.busy_state["phase"] = "Tool"
-                            sess.busy_state["detail"] = f"Local Shell Mcp #{call_count}"
+                            sess.busy_state["lsm_calls"] = call_count
+                            last_th = str(sess.busy_state.get("last_thought") or "")
+                            sess.busy_state["detail"] = format_lsm_busy_detail(call_count, last_th)
                         sess.invalidate()
                     elif "Processing request of type ListToolsRequest" in raw_l and call_count == 0:
                         with sess.busy_lock:
-                            if sess.busy_state["phase"] in {"", "Working", "Thinking"}:
+                            if sess.busy_state["phase"] in {"", "Working", "Thinking"} and not sess.busy_state.get("last_thought"):
                                 sess.busy_state["detail"] = "Local Shell Mcp connected"
                         sess.invalidate()
             except Exception:

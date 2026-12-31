@@ -15,53 +15,88 @@
     const candidates = document.querySelectorAll(
       'button, a, label, mat-button-toggle, [role="tab"], [role="radio"], [role="button"], [tabindex="0"], span, div'
     );
-    for (const el of candidates) {
-      if (!D.isVisible(el)) continue;
-      if (el.closest && el.closest(excludedContainer)) continue;
-      const anchor = el.tagName === 'A' ? el : (el.closest ? el.closest('a[href]') : null);
-      if (anchor) {
-        const href = String(anchor.getAttribute('href') || '');
-        if (/\/(?:u\/\d+\/)?app\/[a-zA-Z0-9_-]{6,}/i.test(href)) continue;
+    const scan = function (allowHiddenRect) {
+      for (const el of candidates) {
+        if (allowHiddenRect) {
+          if (!D.isCssVisible(el)) continue;
+        } else if (!D.isVisible(el)) {
+          continue;
+        }
+        if (el.closest && el.closest(excludedContainer)) continue;
+        const anchor = el.tagName === 'A' ? el : (el.closest ? el.closest('a[href]') : null);
+        if (anchor) {
+          const href = String(anchor.getAttribute('href') || '');
+          if (/\/(?:u\/\d+\/)?app\/[a-zA-Z0-9_-]{6,}/i.test(href)) continue;
+        }
+        const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+        const isZeroRect = r.width === 0 && r.height === 0;
+        if (allowHiddenRect) {
+          if (!isZeroRect && (r.width < 20 || r.width > 220 || r.height < 16 || r.height > 76)) continue;
+          if (el.children && el.children.length > 4) continue;
+        } else if (r.width < 20 || r.width > 220 || r.height < 16 || r.height > 76) {
+          continue;
+        }
+        const clone = el.cloneNode(true);
+        if (clone.querySelectorAll) {
+          clone.querySelectorAll('mat-icon, svg, .mat-icon').forEach(function (n) { n.remove(); });
+        }
+        const rawTxt = D.normText(clone.textContent).toLowerCase();
+        if (rawTxt !== 'chat' && rawTxt !== 'task' && rawTxt !== '对话' && rawTxt !== '聊天' && rawTxt !== '任务') {
+          continue;
+        }
+        const clickTarget = el.closest('button, a, mat-button-toggle, [role="tab"], [role="radio"], [role="button"], label') || el;
+        if ((rawTxt === 'chat' || rawTxt === '对话' || rawTxt === '聊天') && !out.chat) {
+          out.chat = clickTarget;
+        } else if ((rawTxt === 'task' || rawTxt === '任务') && !out.task) {
+          out.task = clickTarget;
+        }
+        if (out.chat && out.task) break;
       }
-      const r = el.getBoundingClientRect();
-      if (r.width < 20 || r.width > 220 || r.height < 16 || r.height > 76) continue;
-      const clone = el.cloneNode(true);
-      if (clone.querySelectorAll) {
-        clone.querySelectorAll('mat-icon, svg, .mat-icon').forEach(function (n) { n.remove(); });
-      }
-      const rawTxt = D.normText(clone.textContent).toLowerCase();
-      if (rawTxt !== 'chat' && rawTxt !== 'task' && rawTxt !== '对话' && rawTxt !== '聊天' && rawTxt !== '任务') {
-        continue;
-      }
-      const clickTarget = el.closest('button, a, mat-button-toggle, [role="tab"], [role="radio"], [role="button"], label') || el;
-      if ((rawTxt === 'chat' || rawTxt === '对话' || rawTxt === '聊天') && !out.chat) {
-        out.chat = clickTarget;
-      } else if ((rawTxt === 'task' || rawTxt === '任务') && !out.task) {
-        out.task = clickTarget;
-      }
-      if (out.chat && out.task) break;
-    }
+    };
+    scan(false);
+    if (!out.chat || !out.task) scan(true);
     return out;
   }
 
   function getActiveChatMode() {
     const btns = findChatModeButtons();
     if (!btns.chat && !btns.task) return '';
-    const isActiveBtn = function (el) {
-      if (!el) return false;
-      if (el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-checked') === 'true') {
+    const hasActiveSignal = function (node) {
+      if (!node || !node.getAttribute) return false;
+      if (node.getAttribute('aria-selected') === 'true' ||
+          node.getAttribute('aria-pressed') === 'true' ||
+          node.getAttribute('aria-checked') === 'true' ||
+          node.getAttribute('aria-current') === 'true' ||
+          node.getAttribute('aria-current') === 'page' ||
+          node.getAttribute('data-selected') === 'true' ||
+          node.getAttribute('data-active') === 'true') {
         return true;
       }
-      return /(selected|active|checked|mdc-tab--active)/.test(String(el.className || '').toLowerCase());
+      return /(selected|active|checked|mdc-tab--active|mat-button-toggle-checked)/.test(String(node.className || '').toLowerCase());
+    };
+    const isActiveBtn = function (el) {
+      if (!el) return false;
+      if (hasActiveSignal(el)) return true;
+      const host = el.closest ? el.closest('mat-button-toggle, [role="tab"], [role="radio"], button') : null;
+      if (host && host !== el && hasActiveSignal(host)) return true;
+      if (el.querySelectorAll) {
+        for (const child of el.querySelectorAll('button, [role="tab"], [role="radio"]')) {
+          if (hasActiveSignal(child)) return true;
+        }
+      }
+      return false;
     };
     if (isActiveBtn(btns.task)) return 'Task';
     if (isActiveBtn(btns.chat)) return 'Chat';
     if (btns.chat && btns.task) {
       const bgChat = window.getComputedStyle(btns.chat).backgroundColor;
       const bgTask = window.getComputedStyle(btns.task).backgroundColor;
-      if (bgTask !== bgChat && bgChat === 'rgba(0, 0, 0, 0)') return 'Task';
+      if (bgTask !== bgChat) {
+        if (bgChat === 'rgba(0, 0, 0, 0)') return 'Task';
+        if (bgTask === 'rgba(0, 0, 0, 0)') return 'Chat';
+      }
     }
-    return 'Chat';
+    return '';
   }
 
   async function switchChatMode(target) {
@@ -90,7 +125,7 @@
     }
     D.dispatchRealClick(el);
     await D.sleep(350);
-    return { ok: true, chatMode: want === 'task' ? 'Task' : 'Chat' };
+    return { ok: true, chatMode: getActiveChatMode() || (want === 'task' ? 'Task' : 'Chat') };
   }
 
   function inspectSidebarHealth(opts) {

@@ -125,7 +125,7 @@
     );
     const thoughtLabelRe = /^(?:show\s*thinking|thinking(?:\s+process)?|thought\s*for\b|显示思考过程|显示思路|展开思考|思考过程|已思考)/i;
     for (const btn of toggleBtns) {
-      if (expandedSet.has(btn) || !D.isVisible(btn)) continue;
+      if (expandedSet.has(btn) || !D.isCssVisible(btn)) continue;
       if (btn.closest && btn.closest('message-content, table, code-block, message-actions, .response-footer, .table-footer, remy-confirmation-card-v2, user-query, generated-image, image-container, single-image, gem-media-attachment')) {
         continue;
       }
@@ -173,7 +173,7 @@
 
     const firstMsg = container.querySelector('message-content, .model-response-text, [data-model-response-turn-id]');
     for (const el of container.querySelectorAll('button, [role="button"], li, p, span, div')) {
-      if (!D.isVisible(el)) continue;
+      if (!D.isCssVisible(el)) continue;
       if (firstMsg && (el === firstMsg || firstMsg.contains(el) || el.contains(firstMsg))) continue;
       if (firstMsg && (el.compareDocumentPosition(firstMsg) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) continue;
       if (el.closest('remy-confirmation-card-v2, .response-footer, source-footnote, sources-carousel, .action-bar, .feedback, [data-testid="chat-response-action-bar"], [role="toolbar"]')) continue;

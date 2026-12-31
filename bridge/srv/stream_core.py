@@ -151,7 +151,9 @@ async def stream_turn_chunks(
                 pinned_tab_id = int(opened["tabId"])
             if opened.get("url"):
                 ext.url = str(opened["url"])
-            if "thinkingLevel" in opened or "activeModel" in opened:
+            if opened.get("chatMode"):
+                ext.chat_mode = str(opened["chatMode"])
+            if "thinkingLevel" in opened or "activeModel" in opened or "chatMode" in opened:
                 await restore_new_chat_preferences(state, ext)
             await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
             if not directive.arg and not parsed.images:

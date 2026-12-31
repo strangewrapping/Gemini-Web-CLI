@@ -18,7 +18,9 @@ from .media_cards import emit_file_download_card, emit_image_preview_card
 from .turn_ui import (
     emit_settlement_and_hints,
     emit_tool_event,
+    format_lsm_busy_detail,
     record_thought_steps,
+    render_thought_milestone_lines,
     start_lsm_status_watcher,
 )
 
@@ -49,7 +51,9 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
     )
     thought_buf = ""
     thought_steps: List[str] = []
-    emitted_milestones: set[str] = set()
+    last_milestone_lines: List[str] = []
+    thought_block_seq = 0
+    thought_block_id = f"thought_{int(time.time() * 1000)}_{thought_block_seq}"
     emitted_tool_keys: set[str] = set()
     thought_started: Optional[float] = None
     thought_elapsed = 0
@@ -66,6 +70,8 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
     with sess.busy_lock:
         sess.busy_state["phase"] = "Thinking"
         sess.busy_state["detail"] = ""
+        sess.busy_state["last_thought"] = ""
+        sess.busy_state["lsm_calls"] = 0
         sess.busy_state["started_at"] = time.monotonic()
         sess.busy_state["stream_client"] = None
         sess.busy_state["stream_resp"] = None
@@ -188,7 +194,9 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                 has_answer = False
                                 thought_buf = ""
                                 thought_steps = []
-                                emitted_milestones.clear()
+                                last_milestone_lines = []
+                                thought_block_seq += 1
+                                thought_block_id = f"thought_{int(time.time() * 1000)}_{thought_block_seq}"
                                 answer_chunks.clear()
                                 sess.transcript.append_ansi_lines("")
                                 sess.transcript.append_ansi_lines(
@@ -197,6 +205,8 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                 with sess.busy_lock:
                                     sess.busy_state["phase"] = "Reconnecting"
                                     sess.busy_state["detail"] = "Local Shell Mcp"
+                                    sess.busy_state["last_thought"] = ""
+                                    sess.busy_state["lsm_calls"] = 0
                                     sess.busy_state["started_at"] = time.monotonic()
                                 sess.invalidate()
                                 continue
@@ -214,8 +224,14 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                     thought_steps = record_thought_steps(thought_buf)
                                     latest = thought_steps[-1] if thought_steps else ""
                                     with sess.busy_lock:
-                                        sess.busy_state["phase"] = "Thinking"
-                                        sess.busy_state["detail"] = latest
+                                        sess.busy_state["last_thought"] = latest
+                                        lsm_n = int(sess.busy_state.get("lsm_calls") or 0)
+                                        if lsm_n > 0:
+                                            sess.busy_state["phase"] = "Tool"
+                                            sess.busy_state["detail"] = format_lsm_busy_detail(lsm_n, latest)
+                                        else:
+                                            sess.busy_state["phase"] = "Thinking"
+                                            sess.busy_state["detail"] = latest
                                     if not hide_thoughts:
                                         if expand_thoughts:
                                             if not in_expanded_thought:
@@ -225,16 +241,17 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                                             for tln in txt.splitlines():
                                                 if tln.strip():
                                                     sess.transcript.append_ansi_lines(f"\033[38;2;124;58;237m  │ \033[38;2;165;180;252m{tln}\033[0m")
-                                        elif (
-                                            latest
-                                            and latest not in emitted_milestones
-                                            and len(emitted_milestones) < 12
-                                            and not re.match(r"^(?:正在连接|connecting to|connected to|local\s*shell\s*mcp)\b", latest, re.IGNORECASE)
-                                        ):
-                                            emitted_milestones.add(latest)
-                                            short_m = sess.cli_mod._truncate_for_cols(latest, 86)
-                                            c_m = "\033[38;2;124;58;237m  · \033[38;2;100;100;110m" if sess.cli_mod.get_ui_theme() == "light" else "\033[38;2;168;85;247m  · \033[38;2;148;163;184m"
-                                            sess.transcript.append_ansi_lines(f"{c_m}{short_m}\033[0m")
+                                        else:
+                                            m_lines = render_thought_milestone_lines(
+                                                thought_steps,
+                                                is_light=(sess.cli_mod.get_ui_theme() == "light"),
+                                                is_en=(get_language() == "en"),
+                                                truncate_fn=sess.cli_mod._truncate_for_cols,
+                                                max_visible=12,
+                                            )
+                                            if m_lines and m_lines != last_milestone_lines:
+                                                last_milestone_lines = m_lines
+                                                sess.transcript.upsert_block(thought_block_id, m_lines)
                                     sess.invalidate()
                                 else:
                                     if not has_answer:

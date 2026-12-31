@@ -127,6 +127,15 @@ def register_ws_routes(app: FastAPI, state: Any, static_dir: Path, trusted_origi
                     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
                     continue
 
+                if mtype == "CHAT_MODE_CHANGED":
+                    if msg.get("chatMode"):
+                        conn.chat_mode = str(msg["chatMode"])
+                        await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                    turn_id = msg.get("turnId")
+                    if turn_id and turn_id in state.active_turn_queues:
+                        await state.active_turn_queues[turn_id].put(msg)
+                    continue
+
                 if mtype == "HEALTH_CHANGED":
                     if "pageHealthy" in msg:
                         conn.page_healthy = bool(msg.get("pageHealthy"))
@@ -218,7 +227,8 @@ def _apply_hello_update(state: Any, conn: ExtensionConnection, msg: dict) -> Non
         conn.thinking_level = ""
     if msg.get("chatMode"):
         inc = str(msg.get("chatMode"))
-        if not (conn.chat_mode == "Task" and inc == "Chat" and conn.url and not conn.url.rstrip("/").endswith("/app")):
+        on_conv_page = bool(new_cid)
+        if not (conn.chat_mode == "Task" and inc == "Chat" and (turn_busy or on_conv_page)):
             conn.chat_mode = inc
     if isinstance(msg.get("availableModels"), list) and msg["availableModels"]:
         conn.available_models = [str(x) for x in msg["availableModels"]]
@@ -282,6 +292,8 @@ def _apply_ack_update(state: Any, conn: ExtensionConnection, mtype: str, msg: di
             conn.active_model = str(msg["activeModel"])
         if "thinkingLevel" in msg:
             conn.thinking_level = str(msg.get("thinkingLevel") or "")
+        if msg.get("chatMode"):
+            conn.chat_mode = str(msg["chatMode"])
     elif mtype == "CHAT_MODE_RESULT" and msg.get("chatMode"):
         conn.chat_mode = str(msg["chatMode"])
     elif mtype == "DOM_INSPECT_RESULT" and isinstance(msg.get("data"), dict):

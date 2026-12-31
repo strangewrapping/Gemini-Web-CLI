@@ -167,7 +167,9 @@ def register_session_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> N
             state.session.reset()
             state.clear_pending_handoff()
             ext.url = str(resp.get("url") or "https://gemini.google.com/app")
-            if resp.get("ok") and ("thinkingLevel" in resp or "activeModel" in resp):
+            if resp.get("chatMode"):
+                ext.chat_mode = str(resp["chatMode"])
+            if resp.get("ok") and ("thinkingLevel" in resp or "activeModel" in resp or "chatMode" in resp):
                 await restore_new_chat_preferences(state, ext)
         snap = state.snapshot()
         await state.broadcast_companion({"type": "STATE", "state": snap})

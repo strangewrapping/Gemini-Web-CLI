@@ -195,10 +195,13 @@
       'side-nav-action-button a[href="/app"]'
     ];
     let clicked = false;
+    let cssFallbackBtn = null;
     for (const sel of selectors) {
       const el = document.querySelector(sel);
       if (el && D.isVisible(el)) { D.dispatchRealClick(el); clicked = true; break; }
+      if (!cssFallbackBtn && el && D.isCssVisible(el)) cssFallbackBtn = el;
     }
+    if (!clicked && cssFallbackBtn) { D.dispatchRealClick(cssFallbackBtn); clicked = true; }
     if (!clicked) return noHardReload ? false : { ok: false, error: 'New chat button not found.' };
 
     const deadline = Date.now() + 6000;
