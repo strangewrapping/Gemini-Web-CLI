@@ -211,6 +211,7 @@
 
     document.querySelectorAll('#thinkingSegmented .seg-btn').forEach((btn) => {
       btn.onclick = async () => {
+        if (btn.disabled) return;
         const target = btn.dataset.think;
         document.querySelectorAll('#thinkingSegmented .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
         try {
@@ -228,6 +229,16 @@
       btn.onclick = async () => {
         const target = btn.dataset.chatmode;
         document.querySelectorAll('#chatModeSegmented .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        const thinkSeg = $('thinkingSegmented');
+        const nextTask = target === 'task';
+        if (thinkSeg) {
+          thinkSeg.classList.toggle('is-disabled', nextTask);
+          thinkSeg.title = nextTask ? tr('tipThinkTaskDisabled') : '';
+        }
+        document.querySelectorAll('#thinkingSegmented .seg-btn').forEach((b) => {
+          b.disabled = nextTask;
+          if (nextTask) b.classList.remove('active');
+        });
         try {
           const res = await api('/api/mode/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target }) });
           renderState(res.state);

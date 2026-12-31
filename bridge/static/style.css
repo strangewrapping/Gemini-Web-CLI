@@ -621,6 +621,20 @@ body {
   box-shadow: 3px 3px 0 var(--shadow-btn);
 }
 
+.segmented.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.seg-btn:disabled {
+  background: var(--well);
+  border-color: var(--border);
+  color: var(--text-muted);
+  box-shadow: none;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 .think-dots {
   display: inline-flex;
   align-items: center;

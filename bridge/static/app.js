@@ -347,6 +347,12 @@
       }
     }
 
+    const liveMode = ((ext && ext.chat_mode) || (st.config && st.config.gemini_mode) || 'chat').toLowerCase();
+    const isTaskMode = liveMode === 'task';
+    document.querySelectorAll('#chatModeSegmented .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.chatmode === liveMode);
+    });
+
     const normalizeThinkKey = (raw) => {
       const head = String(raw || '').split('—')[0].trim().toLowerCase();
       if (head === 'low' || head === '低') return 'low';
@@ -355,22 +361,23 @@
       if (head === 'auto' || head === '自动') return 'auto';
       return head;
     };
-    const rawThink = (ext && ext.thinking_level) || (st.config && st.config.thinking_level) || '';
+    const rawThink = isTaskMode ? '' : ((ext && ext.thinking_level) || (st.config && st.config.thinking_level) || '');
     const liveThink = normalizeThinkKey(rawThink);
     const thinkPill = $('thinkCurrent');
-    if (!['low', 'medium', 'high'].includes(liveThink) && rawThink) {
+    if (!isTaskMode && !['low', 'medium', 'high'].includes(liveThink) && rawThink) {
       thinkPill.textContent = String(rawThink).split('—')[0].trim();
       thinkPill.classList.remove('hidden');
     } else {
       thinkPill.classList.add('hidden');
     }
+    const thinkSeg = $('thinkingSegmented');
+    if (thinkSeg) {
+      thinkSeg.classList.toggle('is-disabled', isTaskMode);
+      thinkSeg.title = isTaskMode ? tr('tipThinkTaskDisabled') : '';
+    }
     document.querySelectorAll('#thinkingSegmented .seg-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.think === liveThink);
-    });
-
-    const liveMode = ((ext && ext.chat_mode) || (st.config && st.config.gemini_mode) || 'chat').toLowerCase();
-    document.querySelectorAll('#chatModeSegmented .seg-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.chatmode === liveMode);
+      b.disabled = isTaskMode;
+      b.classList.toggle('active', !isTaskMode && b.dataset.think === liveThink);
     });
 
     const sess = st.session || {};
