@@ -268,10 +268,17 @@ def test_code_card_streamer_keeps_multiline_and_nested_fences_inside_collapsible
     assert spilled == [], f"code lines leaked outside code card: {spilled}"
 
     # 2) 4-backtick outer fence containing inner 3-backtick lines must stay in one card
-    st.feed("\n````markdown\nline1\n```python\nx = 1\n```\nline2\n````\n")
+    st.feed("\n````markdown\nline1\n```python\nx = 1\n```\nline2\n`````\n")
     st.flush()
     assert len(blocks) == 2
     assert "```python" in blocks[1]["code"] and "line2" in blocks[1]["code"]
+
+    # 3) Unclosed code block with trailing non-fence line at EOF preserves final line on flush
+    st.feed("\n```sh\necho hi\necho tail")
+    st.flush()
+    assert len(blocks) == 3
+    assert blocks[2]["code"] == "echo hi\necho tail"
+    assert st.in_code is False
 
 
 def test_turn_engine_sliding_inactivity_timeout_allows_long_active_task(monkeypatch):
