@@ -160,8 +160,12 @@
       if (turnState.cancelled) return;
       D.clearEditor(editor);
       if (prefixConfig && prefixConfig.apply) {
-        await D.injectMcpChipPrefix(editor, prefixConfig, turnId);
+        const chipRes = await D.injectMcpChipPrefix(editor, prefixConfig, turnId);
         if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
+        if (chipRes && chipRes.mode === 'missing') {
+          turnState.emitError('mcp_web_missing', chipRes.error || 'Requested MCP extension not found in Gemini @ mention menu.');
+          return;
+        }
         if (prefixConfig.extra_prefix && (prefixConfig.extra_prefix_scope === 'always' || existingUserTurns === 0)) {
           await D.insertTextAtCursor(editor, prefixConfig.extra_prefix + '\n');
         }

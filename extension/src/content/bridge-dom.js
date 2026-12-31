@@ -66,6 +66,13 @@
       return true;
     }
 
+    if (msg.type === 'BRIDGE_PROBE_MCP_CHIP') {
+      D.probeMcpChipAvailability(msg.payload || {})
+        .then(function (r) { sendResponse(r); })
+        .catch(function (e) { sendResponse({ ok: false, available: false, error: String(e && e.message || e) }); });
+      return true;
+    }
+
     if (msg.type === 'BRIDGE_STOP_TURN') {
       D.stopTurnWithApprovalCleanup()
         .then(function (r) { sendResponse(r); })

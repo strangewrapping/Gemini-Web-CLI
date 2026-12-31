@@ -157,10 +157,89 @@
     return findMentionPopoverOption(appName, chipQuery);
   }
 
+  function listVisibleMentionOptions() {
+    const optionSelectors = [
+      '.cdk-overlay-container [role="option"]',
+      '.cdk-overlay-container [role="menuitem"]',
+      '.cdk-overlay-container .mat-mdc-option',
+      '.cdk-overlay-container button',
+      '.cdk-overlay-container li',
+      '[role="listbox"] [role="option"]',
+      '[role="menu"] [role="menuitem"]',
+      'extensions-mention-menu [role="option"]',
+      'extensions-mention-menu button',
+      'extensions-mention-menu li',
+      '.mention-menu-item',
+      '.tool-mention-item'
+    ];
+    const seen = new Set();
+    const out = [];
+    for (const sel of optionSelectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (!D.isCssVisible(el)) continue;
+        const txt = D.normText(el.textContent);
+        if (!txt || txt.length >= 120) continue;
+        const key = txt.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(txt);
+        if (out.length >= 12) return out;
+      }
+    }
+    return out;
+  }
+
+  async function probeMcpChipAvailability(payload) {
+    const appName = (payload && (payload.app_name || payload.appName)) || 'Local Shell Mcp';
+    const chipQuery = (payload && (payload.chip_query || payload.chipQuery)) || appName.split(/\s+/)[0] || 'Local';
+    if (D.state && D.state.activeTurn) {
+      return { ok: false, skipped: true, reason: 'busy', appName: appName };
+    }
+    const editor = D.findEditor();
+    if (!editor) {
+      return { ok: false, available: false, reason: 'no_editor', appName: appName };
+    }
+    if (D.normText(editor.innerText || '')) {
+      return { ok: false, skipped: true, reason: 'composer_dirty', appName: appName };
+    }
+    if (dismissOpenOverlays()) {
+      await D.sleep(60);
+    }
+    const waitMs = Math.max(400, Math.min(2600, Number(payload && payload.waitMs) || 1400));
+    const halfMs = Math.max(200, Math.floor(waitMs / 2));
+    let matched = null;
+    let visibleOptions = [];
+    try {
+      await insertTextAtCursor(editor, '@' + chipQuery);
+      matched = await waitForMentionOption(appName, chipQuery, halfMs);
+      if (!matched) {
+        clearEditor(editor);
+        await D.sleep(50);
+        await insertTextAtCursor(editor, '@');
+        await D.sleep(100);
+        await insertTextAtCursor(editor, chipQuery);
+        matched = await waitForMentionOption(appName, chipQuery, Math.max(200, waitMs - halfMs));
+      }
+      visibleOptions = listVisibleMentionOptions();
+      return {
+        ok: true,
+        available: !!matched,
+        appName: appName,
+        chipQuery: chipQuery,
+        matchedLabel: matched ? D.normText(matched.textContent) : '',
+        visibleOptions: visibleOptions
+      };
+    } finally {
+      try { dismissOpenOverlays(); } catch (e) {}
+      try { clearEditor(editor); } catch (e) {}
+    }
+  }
+
   async function injectMcpChipPrefix(editor, prefixConfig, turnId) {
     const appName = (prefixConfig && prefixConfig.app_name) || 'Local Shell Mcp';
     const chipQuery = (prefixConfig && prefixConfig.chip_query) || appName.split(/\s+/)[0] || 'Local';
     const triggerChip = !prefixConfig || prefixConfig.trigger_chip !== false;
+    const strictChip = !prefixConfig || prefixConfig.strict_chip !== false;
     const fallbackPlain = (prefixConfig && prefixConfig.fallback_plain_prefix) || ('@' + appName + ' ');
 
     if (!triggerChip) {
@@ -200,6 +279,22 @@
         detail: appName
       });
       return { chipTriggered: true, mode: 'chip' };
+    }
+
+    const visibleOptions = listVisibleMentionOptions();
+    if (strictChip) {
+      try { dismissOpenOverlays(); } catch (e) {}
+      try { clearEditor(editor); } catch (e) {}
+      const optsHint = visibleOptions.length ? (' (当前 @ 列表可见: ' + visibleOptions.slice(0, 5).join(', ') + ')') : '';
+      const errText = '未在 Gemini 网页的 @ 工具列表中找到 "' + appName + '"' + optsHint + ' — 已拦停本次发送，未消耗额度。请执行 /browser show 在网页重新添加/启用该 MCP 扩展后，再点「立即实测」或重发。';
+      D.sendBridgeEvent({
+        type: 'TURN_STAGE',
+        turnId: turnId,
+        stage: 'chip_missing',
+        detail: errText,
+        visibleOptions: visibleOptions
+      });
+      return { chipTriggered: false, mode: 'missing', error: errText, visibleOptions: visibleOptions };
     }
 
     const existingAfterQuery = D.normText(editor.innerText || '');
@@ -505,6 +600,7 @@
     clearEditor: clearEditor,
     insertTextAtCursor: insertTextAtCursor,
     dismissOpenOverlays: dismissOpenOverlays,
+    probeMcpChipAvailability: probeMcpChipAvailability,
     injectMcpChipPrefix: injectMcpChipPrefix,
     hasUploadSpinner: hasUploadSpinner,
     attachImages: attachImages

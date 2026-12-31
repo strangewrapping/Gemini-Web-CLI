@@ -256,6 +256,9 @@
       } else if (type === 'INSPECT_DOM') {
         const resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_INSPECT_DOM', payload: msg });
         W.wsSend({ type: 'DOM_INSPECT_RESULT', requestId: msg.requestId || null, data: resp || {} });
+      } else if (type === 'PROBE_MCP_CHIP') {
+        const resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_PROBE_MCP_CHIP', payload: msg });
+        W.wsSend(Object.assign({ type: 'MCP_PROBE_RESULT', requestId: msg.requestId || null }, resp || { ok: false, available: false }));
       } else if (msg.requestId) {
         W.wsSend({ type: 'COMMAND_ERROR', requestId: msg.requestId, error: 'Unsupported bridge command: ' + type });
       }
