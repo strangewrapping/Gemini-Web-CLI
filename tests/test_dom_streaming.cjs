@@ -399,11 +399,69 @@ async function testProbeMcpChipAndStrictMissingAbortsBeforeSend(source) {
   assert.equal(editor.innerText, '', 'aborted turn must leave editor clean');
 }
 
+function testNestedFenceCodeBlockAndDeltaLineTailFallback(source) {
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage() { return Promise.resolve(); } } },
+    window: { getComputedStyle: (el) => el.style },
+    document: {},
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    setTimeout() {},
+  };
+  vm.runInNewContext(source, context);
+  const { extractResponseMarkdown, computeMarkdownDelta } = context.__GWB_DOM__;
+
+  // 1) Whitespace-only code block emits empty markdown
+  const respEmpty = makeElement('model-response');
+  const msgEmpty = makeElement('message-content');
+  msgEmpty.parentElement = respEmpty;
+  const emptyBlock = makeElement('code-block');
+  const emptyCode = makeElement('code');
+  emptyCode.textContent = '   \n\n  ';
+  emptyBlock.querySelector = (sel) => (sel.includes('code') && !sel.includes('decoration') ? emptyCode : null);
+  msgEmpty.childNodes = [emptyBlock];
+  respEmpty.querySelectorAll = (sel) => (sel.includes('message-content') ? [msgEmpty] : []);
+  assert.equal(extractResponseMarkdown(respEmpty), '', 'whitespace-only code-block must return empty markdown');
+
+  // 2) Code block containing triple backticks upgrades outer fence to 4 backticks
+  const respNested = makeElement('model-response');
+  const msgNested = makeElement('message-content');
+  msgNested.parentElement = respNested;
+  const nestedBlock = makeElement('code-block');
+  const langSpan = makeElement('span');
+  langSpan.textContent = 'markdown';
+  const nestedCode = makeElement('code');
+  nestedCode.textContent = 'Intro\n```python\nprint(1)\n```\nOutro';
+  nestedBlock.querySelector = (sel) => {
+    if (sel.includes('code-block-decoration')) return langSpan;
+    if (sel.includes('code')) return nestedCode;
+    return null;
+  };
+  msgNested.childNodes = [nestedBlock];
+  respNested.querySelectorAll = (sel) => (sel.includes('message-content') ? [msgNested] : []);
+  const md4 = extractResponseMarkdown(respNested);
+  assert.equal(md4, '````markdown\nIntro\n```python\nprint(1)\n```\nOutro\n````', 'nested ``` must upgrade fence to 4 backticks');
+
+  // 3) Code block containing 4 backticks upgrades outer fence to 5 backticks
+  nestedCode.textContent = '````\ninner\n````';
+  const md5 = extractResponseMarkdown(respNested);
+  assert.ok(md5.startsWith('`````markdown\n') && md5.endsWith('\n`````'), 'nested ```` must upgrade fence to 5 backticks');
+
+  // 4) computeMarkdownDelta falls back to last-line tail when earlier line shifts
+  const prev = 'old header line\nstableLine';
+  const next = 'REWRITTEN HEADER LINE\nstableLine + newly appended suffix';
+  assert.equal(
+    computeMarkdownDelta(prev, next),
+    ' + newly appended suffix',
+    'delta must anchor on last-line tail when 16-char tail spans a rewritten newline boundary'
+  );
+}
+
 module.exports = {
   testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode,
   testTaskModeSendButtonInvariantAndSingleFileInput,
   testActiveThinkingProgressExtendsTurnTimeout,
   testProbeMcpChipAndStrictMissingAbortsBeforeSend,
+  testNestedFenceCodeBlockAndDeltaLineTailFallback,
 };
 
 if (require.main === module) {
@@ -414,6 +472,7 @@ if (require.main === module) {
     await testTaskModeSendButtonInvariantAndSingleFileInput(source);
     await testActiveThinkingProgressExtendsTurnTimeout(source);
     await testProbeMcpChipAndStrictMissingAbortsBeforeSend(source);
+    testNestedFenceCodeBlockAndDeltaLineTailFallback(source);
   })().catch((err) => {
     console.error(err);
     process.exit(1);
