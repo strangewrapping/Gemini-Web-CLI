@@ -112,9 +112,10 @@
       }
 
       const isFreshLanding = /^\/(?:u\/\d+\/)?app\/?$/.test((location && location.pathname) || '');
+      let turnChatMode = (D.getActiveChatMode && D.getActiveChatMode()) || '';
       if (isFreshLanding && existingUserTurns === 0 && payload.preferredMode && payload.preferredMode !== 'keep') {
         const want = String(payload.preferredMode).toLowerCase();
-        if ((want === 'task' || want === 'chat') && D.getActiveChatMode().toLowerCase() !== want) {
+        if ((want === 'task' || want === 'chat') && turnChatMode.toLowerCase() !== want) {
           const modeBtns = D.findChatModeButtons();
           const modeEl = want === 'task' ? modeBtns.task : modeBtns.chat;
           if (modeEl && !turnState.cancelled) {
@@ -149,9 +150,12 @@
             }
             editor = freshEditor;
             turnState.editor = editor;
+            turnChatMode = (D.getActiveChatMode && D.getActiveChatMode()) || (want === 'task' ? 'Task' : 'Chat');
+            D.sendBridgeEvent({ type: 'CHAT_MODE_CHANGED', turnId: turnId, chatMode: turnChatMode });
           }
         }
       }
+      if (!turnChatMode && D.getActiveChatMode) turnChatMode = D.getActiveChatMode() || '';
       if (turnState.cancelled) return;
 
       if (images.length) {
@@ -322,7 +326,8 @@
         toolCards: streamRes.toolCardCount,
         sourceChipsCount: D.countSourceChips(targetResp),
         url: location.href,
-        activeModel: D.getActiveModelLabel()
+        activeModel: D.getActiveModelLabel(),
+        chatMode: turnChatMode || (D.getActiveChatMode && D.getActiveChatMode()) || ''
       });
     } catch (err) {
       if (!turnState.cancelled) {

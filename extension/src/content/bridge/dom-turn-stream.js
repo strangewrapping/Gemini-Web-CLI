@@ -95,7 +95,7 @@
           const inCurrentResp = !!(targetResp && targetResp.contains(c));
           const ownerResp = c.closest ? c.closest('model-response, [data-model-response-turn-id]') : null;
           const isStaleHistoryCard = !!(ownerResp && (!targetResp || ownerResp !== targetResp));
-          if (!isStaleHistoryCard && (inCurrentResp || (!ownerResp && D.isVisible(c)))) {
+          if (!isStaleHistoryCard && (inCurrentResp || (!ownerResp && D.isCssVisible(c)))) {
             seenToolCards.add(c);
             toolCardCount++;
           }
