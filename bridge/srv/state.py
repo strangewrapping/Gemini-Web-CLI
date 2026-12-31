@@ -19,7 +19,7 @@ from fastapi import WebSocket
 from bridge.features.updater import APP_VERSION as BRIDGE_VERSION, MIN_EXTENSION_VERSION, is_extension_outdated
 from bridge.media_store import MediaStore
 
-from .config_helpers import _extract_conv_id, _sanitize_title_text, load_config, load_or_create_token
+from .config_helpers import load_config, load_or_create_token
 from .session_store import (
     bind_session_conversation as _bind_session_conversation_impl,
     clear_pending_handoff as _clear_pending_handoff_impl,

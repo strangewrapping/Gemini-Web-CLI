@@ -326,7 +326,6 @@
     switchChatMode: switchChatMode,
     inspectSidebarHealth: inspectSidebarHealth,
     detectPageHealthIssues: detectPageHealthIssues,
-    checkAndPushHealthChange: checkAndPushHealthChange,
     inspectDom: inspectDom
   });
 })(typeof globalThis !== 'undefined' ? globalThis : window);

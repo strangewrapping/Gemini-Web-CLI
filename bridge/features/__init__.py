@@ -66,8 +66,6 @@ def get_v11_slash_commands():
     ]
 
 
-V11_SLASH_COMMANDS = get_v11_slash_commands()
-
 __all__ = [
     "APP_VERSION",
     "CheckpointInfo",
@@ -81,7 +79,6 @@ __all__ = [
     "MentionResult",
     "PlanState",
     "ProjectMemory",
-    "V11_SLASH_COMMANDS",
     "build_plan_execution_prompt",
     "build_plan_prompt",
     "build_review_prompt",
