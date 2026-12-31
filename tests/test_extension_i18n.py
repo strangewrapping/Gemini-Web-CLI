@@ -7,9 +7,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 I18N_JS = ROOT / "extension" / "src" / "shared" / "i18n.js"
+I18N_EN_JS = ROOT / "extension" / "src" / "shared" / "i18n-en.js"
+I18N_ZH_JS = ROOT / "extension" / "src" / "shared" / "i18n-zh.js"
 POPUP_HTML = ROOT / "extension" / "src" / "popup" / "popup.html"
 POPUP_JS = ROOT / "extension" / "src" / "popup" / "popup.js"
 OPTIONS_HTML = ROOT / "extension" / "src" / "options" / "options.html"
+OPTIONS_ACTIONS_JS = ROOT / "extension" / "src" / "options" / "options-actions.js"
 OPTIONS_JS = ROOT / "extension" / "src" / "options" / "options.js"
 BRIDGE_HTML = ROOT / "bridge" / "static" / "index.html"
 BRIDGE_JS = ROOT / "bridge" / "static" / "app.js"
@@ -24,7 +27,7 @@ BRIDGE_DOM_SCRIPTS = sorted((ROOT / "extension" / "src" / "content" / "bridge").
 
 @pytest.mark.parametrize(
     "js_path",
-    [I18N_JS, POPUP_JS, OPTIONS_JS, BRIDGE_JS, *BRIDGE_DOM_SCRIPTS],
+    [I18N_EN_JS, I18N_ZH_JS, I18N_JS, POPUP_JS, OPTIONS_ACTIONS_JS, OPTIONS_JS, *BRIDGE_DOM_SCRIPTS, BRIDGE_JS],
     ids=lambda p: p.name,
 )
 def test_js_syntax_with_node_check(js_path: Path):
