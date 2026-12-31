@@ -456,12 +456,102 @@ function testNestedFenceCodeBlockAndDeltaLineTailFallback(source) {
   );
 }
 
+async function testHistoricalToolCardsExcludedFromCurrentTurnCount(source) {
+  const events = [];
+  let listener = null;
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.attrs['contenteditable'] = 'true';
+  const sendBtn = makeElement('button');
+  sendBtn.attrs['aria-label'] = '发送消息';
+
+  const oldResp = makeElement('model-response');
+  const oldCards = [1, 2, 3, 4].map(() => {
+    const c = makeElement('tool-call-card');
+    c.closest = (sel) => (sel.includes('model-response') ? oldResp : null);
+    return c;
+  });
+  oldResp.contains = (el) => oldCards.includes(el);
+
+  const newResp = makeElement('model-response');
+  const msgContent = makeElement('message-content');
+  msgContent.parentElement = newResp;
+  msgContent.childNodes = [{ nodeType: 3, nodeValue: 'Local Shell Mcp 这一轮仍然没有接入到会话里。' }];
+  const thumbBtn = makeElement('button');
+  thumbBtn.attrs['aria-label'] = '很棒的回答';
+  newResp.querySelectorAll = (sel) => {
+    if (sel.includes('message-content')) return [msgContent];
+    if (sel.includes('很棒的回答')) return [thumbBtn];
+    return [];
+  };
+  newResp.contains = (el) => el === msgContent;
+
+  let responses = [oldResp];
+  sendBtn.click = () => {
+    responses = [oldResp, newResp];
+  };
+
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        sendMessage(msg) {
+          if (msg && msg.type === 'BRIDGE_EVENT') events.push(msg.event);
+          return Promise.resolve();
+        },
+      },
+    },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'delete') { editor.innerText = ''; editor.textContent = ''; return true; }
+        if (cmd === 'insertText') { editor.innerText += val; editor.textContent += val; return true; }
+        return false;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('ql-editor')) return [editor];
+        if (sel.includes('发送')) return [sendBtn];
+        if (sel.includes('model-response')) return responses;
+        if (sel.includes('tool-call-card')) return oldCards;
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app/resumed1234', pathname: '/app/resumed1234' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    MutationObserver: function MutationObserver() { this.observe = () => {}; this.disconnect = () => {}; },
+    setTimeout, clearTimeout, setInterval, clearInterval, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+  listener({ type: 'BRIDGE_SEND_PROMPT', payload: { turnId: 'turn_hist_cards_1', text: '继续任务', settleMs: 50 } }, {}, () => {});
+
+  const deadline = Date.now() + 2500;
+  while (Date.now() < deadline && !events.some((e) => e.type === 'TURN_DONE')) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  const done = events.find((e) => e.type === 'TURN_DONE');
+  assert.ok(done, 'TURN_DONE must be emitted');
+  assert.equal(done.toolCards, 0, 'historical tool-call-cards from earlier turns MUST NOT be counted in current turn');
+}
+
 module.exports = {
   testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode,
   testTaskModeSendButtonInvariantAndSingleFileInput,
   testActiveThinkingProgressExtendsTurnTimeout,
   testProbeMcpChipAndStrictMissingAbortsBeforeSend,
   testNestedFenceCodeBlockAndDeltaLineTailFallback,
+  testHistoricalToolCardsExcludedFromCurrentTurnCount,
 };
 
 if (require.main === module) {
@@ -473,6 +563,7 @@ if (require.main === module) {
     await testActiveThinkingProgressExtendsTurnTimeout(source);
     await testProbeMcpChipAndStrictMissingAbortsBeforeSend(source);
     testNestedFenceCodeBlockAndDeltaLineTailFallback(source);
+    await testHistoricalToolCardsExcludedFromCurrentTurnCount(source);
   })().catch((err) => {
     console.error(err);
     process.exit(1);

@@ -21,12 +21,13 @@ from .config_helpers import _extract_conv_id
 DEFAULT_IDLE_TTL_S = 3600.0  # 60 minutes (paired with LSM 4h idle timeout)
 _HEALTH_CACHE_TTL_S = 4.0
 _TUNNEL_CACHE_TTL_S = 20.0
+_AUTH_401_GRACE_S = 10.0  # Allow Google's automatic OAuth token refresh (404 -> 401 -> 200) to settle
 
 _DISCONNECT_REPLY_RE = re.compile(
     r"(?:(?:local\s*shell\s*mcp|mcp\s*(?:会话|连接|服务|session))"
     r"[\s\S]{0,180}"
-    r"(?:断开|断连|终止|401|unauthorized|未就绪|未连接|没有连上|没连上|未连上|未挂载|没有挂载|工具列表.{0,12}没有|已失效|过期|不可用|disconnected|terminated|expired|session\s*(?:closed|not\s*found))"
-    r"|(?:未挂载|没有挂载|未连接|没有连接|未启用|无法调用)[\s\S]{0,80}(?:local\s*shell\s*mcp|\bmcp\b|终端工具|本机文件系统))",
+    r"(?:断开|断连|终止|401|unauthorized|未就绪|未连接|没有连接|没连接|未接入|没有接入|没接入|没有连上|没连上|未连上|未挂载|没有挂载|工具列表.{0,18}(?:没有|看不到|找不到|为空)|已失效|过期|不可用|disconnected|terminated|expired|session\s*(?:closed|not\s*found))"
+    r"|(?:未挂载|没有挂载|未接入|没有接入|未连接|没有连接|未启用|无法调用|工具列表.{0,18}(?:没有|看不到|找不到))[\s\S]{0,80}(?:local\s*shell\s*mcp|\bmcp\b|终端工具|本地\s*shell|本机文件系统))",
     re.IGNORECASE,
 )
 _AUTH_ERROR_REPLY_RE = re.compile(
@@ -62,6 +63,7 @@ def _tracker(state: Any) -> Dict[str, Any]:
             "last_disconnect_ts": 0.0,
             "last_disconnect_reason": "",
             "auth_failed_ts": 0.0,
+            "auth_401_count": 0,
             "last_mcp_2xx_ts": 0.0,
             "health_cache_ts": 0.0,
             "health_cache_url": "",
@@ -249,15 +251,25 @@ def _refresh_from_lsm_access_log(root: Path, tr: Dict[str, Any]) -> None:
     except OSError:
         return
     last_code = 0
+    trailing_401 = 0
     for ln in tail.splitlines():
         m = _MCP_HTTP_LINE_RE.search(ln)
         if m:
-            last_code = int(m.group(1))
+            code = int(m.group(1))
+            last_code = code
+            if code == 401:
+                trailing_401 += 1
+            elif 200 <= code < 300:
+                trailing_401 = 0
     if last_code == 401:
         age = max(0.0, time.time() - st.st_mtime)
-        tr["auth_failed_ts"] = max(float(tr.get("auth_failed_ts") or 0.0), time.monotonic() - age)
+        obs_ts = time.monotonic() - age
+        if float(tr.get("auth_failed_ts") or 0.0) <= 0.0:
+            tr["auth_failed_ts"] = obs_ts
+        tr["auth_401_count"] = max(int(tr.get("auth_401_count") or 0), trailing_401)
     elif 200 <= last_code < 300:
         tr["auth_failed_ts"] = 0.0
+        tr["auth_401_count"] = 0
         age = max(0.0, time.time() - st.st_mtime)
         tr["last_mcp_2xx_ts"] = max(float(tr.get("last_mcp_2xx_ts") or 0.0), time.monotonic() - age)
 
@@ -332,6 +344,7 @@ def mark_mcp_warm(state: Any, pid: Optional[int] = None, conv_id: Optional[str] 
     tr["last_disconnect_ts"] = 0.0
     tr["last_disconnect_reason"] = ""
     tr["auth_failed_ts"] = 0.0
+    tr["auth_401_count"] = 0
     if tr.get("web_chip_state") != "present":
         tr["web_chip_state"] = "present"
         tr["web_chip_checked_at"] = time.time()
@@ -356,6 +369,7 @@ def mark_mcp_auth_expired(state: Any) -> None:
     tr = _tracker(state)
     now = time.monotonic()
     tr["auth_failed_ts"] = now
+    tr["auth_401_count"] = max(2, int(tr.get("auth_401_count") or 0) + 1)
     tr["last_disconnect_ts"] = now
     tr["last_disconnect_reason"] = "oauth_401"
 
@@ -488,9 +502,11 @@ def get_mcp_link_status(
     last_warm = float(tr.get("last_warm_ts") or 0.0)
     last_disc = float(tr.get("last_disconnect_ts") or 0.0)
     auth_fail = float(tr.get("auth_failed_ts") or 0.0)
+    auth_401_cnt = int(tr.get("auth_401_count") or 0)
     last_2xx = float(tr.get("last_mcp_2xx_ts") or 0.0)
     warm_pid = int(tr.get("warm_pid") or 0)
-    auth_expired = bool(auth_fail > max(last_warm, 0.0))
+    auth_pending = bool(auth_fail > max(last_warm, 0.0))
+    auth_expired = bool(auth_pending and (auth_401_cnt >= 2 or (time.monotonic() - auth_fail) >= _AUTH_401_GRACE_S))
     recent_tunnel_2xx = bool(local_ok and last_2xx > 0.0 and (time.monotonic() - last_2xx) <= 90.0)
     tunnel_effective_ok = True if (tunnel_ok is False and not force_probe and recent_tunnel_2xx) else tunnel_ok
 

@@ -39,7 +39,7 @@
 
     // Options — static UI
     'options.title': 'Always Allow · 设置',
-    'options.scopeTag': '自动确认引擎 · v1.3.25',
+    'options.scopeTag': '自动确认引擎 · v1.3.26',
     'options.navRules': '规则与策略',
     'options.navSafety': '安全与防误触',
     'options.navTiming': '时序与限流',

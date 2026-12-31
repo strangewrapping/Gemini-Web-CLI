@@ -17,7 +17,7 @@
     chrome.runtime &&
     typeof chrome.runtime.getManifest === 'function' &&
     chrome.runtime.getManifest().version
-  ) || '1.3.25';
+  ) || '1.3.26';
   const EXT_VERSION = MANIFEST_VERSION + '-bridge';
 
   const CONTENT_SCRIPT_FILES = [

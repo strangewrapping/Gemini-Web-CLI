@@ -203,6 +203,9 @@ def test_mcp_401_access_log_sets_auth_expired_and_skips_futile_retry(tmp_path, m
         'INFO:     192.178.21.7:0 - "POST /mcp HTTP/1.1" 401 Unauthorized\n',
         encoding="utf-8",
     )
+    import time
+    stale_t = time.time() - 15.0
+    os.utime(out_log, (stale_t, stale_t))
     monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
 
     ext = server.ExtensionConnection(

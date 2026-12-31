@@ -1,4 +1,4 @@
-Always Allow 自动确认 + Gemini Bridge  v1.3.25
+Always Allow 自动确认 + Gemini Bridge  v1.3.26
 ========================================================
 
 在已配置规则的页面出现「Always allow / 始终允许」等工具授权确认卡片时，

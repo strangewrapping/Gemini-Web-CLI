@@ -39,7 +39,7 @@
 
     // Options — static UI
     'options.title': 'Always Allow · Settings',
-    'options.scopeTag': 'Auto-Confirm Engine · v1.3.25',
+    'options.scopeTag': 'Auto-Confirm Engine · v1.3.26',
     'options.navRules': 'Rules & Strategies',
     'options.navSafety': 'Safety & Guards',
     'options.navTiming': 'Timing & Rate Limit',
