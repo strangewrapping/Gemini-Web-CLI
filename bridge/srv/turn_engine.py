@@ -44,6 +44,24 @@ def _should_apply_prefix(state: Any, override: Optional[bool]) -> bool:
     return _resolve_prefix_decision(state, override)[0]
 
 
+def _compute_turn_context_units(
+    dom_cards: int,
+    lsm_calls: int,
+    thought_steps: int,
+    *,
+    is_task_mode: bool,
+) -> tuple[int, int]:
+    """Return (real_mcp_tool_calls, context_tool_units) calibrated for Chat vs Task mode."""
+    mcp_tool_calls = max(int(dom_cards or 0), int(lsm_calls or 0))
+    steps = max(0, int(thought_steps or 0))
+    if is_task_mode:
+        # Task mode carries full file reads/writes & hidden reasoning per step (~4K/tool call, ~2K/step)
+        context_units = max(mcp_tool_calls * 2, steps)
+    else:
+        context_units = max(mcp_tool_calls, (steps // 2 if steps >= 6 else 0))
+    return mcp_tool_calls, context_units
+
+
 def _reconcile_final_tail(out_text_acc: str, final_text: str) -> str:
     """Return genuinely unstreamed trailing text without duplicating earlier long reflows."""
     if not final_text:
@@ -132,13 +150,36 @@ async def execute_web_turn(
         if strict_target_tab:
             payload["strictTargetTab"] = True
 
-    in_tokens = estimate_tokens(prompt_text) + len(images) * 258
+    in_tokens = estimate_tokens(prompt_text) + len(images) * 1024
     out_text_acc = ""
     thought_acc = ""
     lsm_calls_before = count_lsm_tool_calls()
+    live_tool_events = 0
+    last_live_lsm_poll = 0.0
+    cached_lsm_turn_calls = 0
+    is_task_mode = (str(getattr(ext, "chat_mode", "") or "").strip().lower() == "task")
     saved_media_recs: List[Dict[str, Any]] = []
     srv = sys.modules.get("bridge.server")
     open_local_fn = getattr(srv, "open_local_path", None) if srv is not None else None
+
+    def _sync_live_context(*, force_lsm: bool = False) -> None:
+        nonlocal last_live_lsm_poll, cached_lsm_turn_calls
+        if not count_in_session:
+            return
+        now_l = time.monotonic()
+        if force_lsm or (now_l - last_live_lsm_poll) >= 1.0:
+            last_live_lsm_poll = now_l
+            cur_lsm = count_lsm_tool_calls()
+            cached_lsm_turn_calls = max(0, cur_lsm - lsm_calls_before) if cur_lsm >= lsm_calls_before else cur_lsm
+        t_steps = len({ln.strip() for ln in thought_acc.splitlines() if ln.strip()})
+        _, live_units = _compute_turn_context_units(
+            live_tool_events, cached_lsm_turn_calls, t_steps, is_task_mode=is_task_mode
+        )
+        state.session.live_input_tokens = in_tokens
+        state.session.live_output_tokens = estimate_tokens(out_text_acc) + (estimate_tokens(thought_acc) if thought_acc.strip() else 0)
+        state.session.live_tool_units = live_units
+
+    _sync_live_context(force_lsm=False)
 
     try:
         await ext.ws.send_text(json.dumps(payload, ensure_ascii=False))
@@ -189,6 +230,9 @@ async def execute_web_turn(
                     awaiting_approval = True
                 elif ev_st in {"running", "done"}:
                     awaiting_approval = False
+                if ev_st == "done":
+                    live_tool_events += 1
+                _sync_live_context(force_lsm=True)
                 yield {"kind": "tool_event", "event": ev}
             elif ev_type == "TURN_STAGE":
                 stg = str(ev.get("stage") or "")
@@ -205,11 +249,13 @@ async def execute_web_turn(
                 awaiting_approval = False
                 if ev.get("delta"):
                     thought_acc += str(ev["delta"])
+                    _sync_live_context()
                     yield {"kind": "thought", "text": ev["delta"]}
             elif ev_type == "STREAM_DELTA":
                 awaiting_approval = False
                 if ev.get("delta"):
                     out_text_acc += ev["delta"]
+                    _sync_live_context()
                     yield {"kind": "delta", "text": ev["delta"]}
             elif ev_type == "OUTPUT_IMAGES":
                 auto_open = bool(media_cfg.get("auto_open_image", False))
@@ -279,8 +325,12 @@ async def execute_web_turn(
                     else lsm_calls_after
                 )
                 thought_steps = len({ln.strip() for ln in thought_acc.splitlines() if ln.strip()})
-                mcp_tool_calls = max(dom_tool_cards, lsm_turn_calls)
-                context_tool_units = max(mcp_tool_calls, (thought_steps // 2 if thought_steps >= 6 else 0))
+                mcp_tool_calls, context_tool_units = _compute_turn_context_units(
+                    max(dom_tool_cards, live_tool_events),
+                    lsm_turn_calls,
+                    thought_steps,
+                    is_task_mode=is_task_mode,
+                )
                 if ev.get("activeModel"):
                     ext.active_model = str(ev["activeModel"])
 
@@ -300,6 +350,7 @@ async def execute_web_turn(
                     if count_in_session and hasattr(state, "bind_session_conversation"):
                         state.bind_session_conversation(raw_turn_url, profile_id=ext.profile_id, restore=True)
                 if count_in_session:
+                    state.session.clear_live_turn()
                     state.session.turn_count += 1
                     state.session.tool_card_count += context_tool_units
                     state.session.est_input_tokens += in_tokens
@@ -331,6 +382,8 @@ async def execute_web_turn(
                 }
                 return
     finally:
+        if count_in_session:
+            state.session.clear_live_turn()
         state.active_turn_queues.pop(turn_id, None)
 
 

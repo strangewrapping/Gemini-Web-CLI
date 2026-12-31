@@ -83,15 +83,16 @@ def test_task_mode_context_accounts_for_lsm_tool_calls_and_thought_steps(tmp_pat
     # Case 1: Task mode with 33 LSM CallToolRequests + 24 thought steps + only 1 DOM card
     done1 = asyncio.run(_run_turn(lsm_delta=33, steps=24, dom_cards=1))
     assert done1["tool_cards"] == 33
-    assert done1["context_tool_units"] == 33
-    assert server.state.session.tool_card_count == 33
-    assert server.state.session.total_est_tokens(2000) > 66000
+    assert done1["context_tool_units"] == 66
+    assert server.state.session.tool_card_count == 66
+    assert server.state.session.live_tool_units == 0
+    assert server.state.session.total_est_tokens(2000) > 132000
 
     # Case 2: Pure cloud Task turn (0 LSM calls, 0 DOM cards, 20 trajectory steps)
     done2 = asyncio.run(_run_turn(lsm_delta=0, steps=20, dom_cards=0))
     assert done2["tool_cards"] == 0, "must NOT falsely mark MCP calls when lsm_delta=0 and dom_cards=0"
-    assert done2["context_tool_units"] == 10
-    assert server.state.session.tool_card_count == 43
+    assert done2["context_tool_units"] == 20
+    assert server.state.session.tool_card_count == 86
 
 
 def test_mcp_master_switch_strict_manual_web_probe_and_crawler_401_guard(tmp_path, monkeypatch):
@@ -117,6 +118,7 @@ def test_mcp_master_switch_strict_manual_web_probe_and_crawler_401_guard(tmp_pat
     monkeypatch.setattr(server.state, "turn_lock", asyncio.Lock())
     monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
     monkeypatch.setattr(server.state, "record_last_session", lambda *a, **kw: None)
+    server.state.session.reset()
     server.state._mcp_tracker = None
 
     monkeypatch.setattr(
@@ -243,15 +245,16 @@ def test_public_tunnel_probe_uses_strict_certifi_direct_fallback_and_2xx_guard(t
     assert st_forced["state"] == "offline" and st_forced["reason"] == "tunnel_unreachable"
 
 
-def test_transient_401_grace_disconnect_regex_and_legacy_first_turn_mode(tmp_path, monkeypatch):
+def test_truth_tiered_mcp_state_heartbeat_isolation_and_first_turn_handoff_guard(tmp_path, monkeypatch):
     import time
     from bridge.srv.turn_engine import _resolve_prefix_decision
+    from bridge.srv.ws_extension import _apply_hello_update
 
     # 1) New Chinese disconnect phrasing is detected
     msg = "Local Shell Mcp 这一轮仍然没有接入到会话里（工具列表里看不到本地 Shell 连接），所以我还是无法访问 E:\\door。"
     assert mcp_health.is_mcp_disconnect_reply(msg, 0) is True
 
-    # 2) Single fresh POST /mcp 401 (<10s) does NOT false-alarm auth_expired (Google OAuth auto-refresh window)
+    # 2) Repeated protocol-level 404/401 handshakes in lsm.out.log NEVER false-alarm auth_expired
     monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
     cur_pid = os.getpid()
     _write_session(tmp_path, pid=cur_pid)
@@ -260,36 +263,91 @@ def test_transient_401_grace_disconnect_regex_and_legacy_first_turn_mode(tmp_pat
     out_log = logs_dir / "lsm.out.log"
     out_log.write_text(
         'INFO: 192.178.21.8:0 - "POST /mcp HTTP/1.1" 404 Not Found\n'
+        'INFO: 192.178.21.7:0 - "POST /mcp HTTP/1.1" 401 Unauthorized\n'
         'INFO: 192.178.21.7:0 - "POST /mcp HTTP/1.1" 401 Unauthorized\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
     server.state._mcp_tracker = None
+    monkeypatch.setattr(server.state, "turn_lock", asyncio.Lock())
     monkeypatch.setattr(
         server.state,
         "config",
-        {"profiles": {"active": "default", "items": {"default": {}}}, "permission_mode": "ask", "mcp_prefix": {"enabled": True, "mode": "first_turn"}},
+        {
+            "profiles": {"active": "default", "items": {"default": {}}},
+            "permission_mode": "ask",
+            "mcp_prefix": {"enabled": True, "mode": "first_turn"},
+            "context_guard": {"auto_handoff": True, "auto_handoff_threshold_pct": 60, "hard_warn_tokens": 250000},
+        },
     )
-    st_fresh = mcp_health.get_mcp_link_status(server.state)
-    assert st_fresh["state"] == "cold", "single fresh 401 must allow OAuth auto-refresh grace instead of flashing auth_expired"
+    st_proto = mcp_health.get_mcp_link_status(server.state)
+    assert st_proto["state"] == "cold", "protocol 401 handshakes in lsm.out.log must NEVER false-alarm auth_expired"
 
     # 2b) Legacy first_turn mode behaves like smart when LSM is configured, even on resumed chat (turn_count=8)
     server.state.session.turn_count = 8
     apply_p, wake_reason = _resolve_prefix_decision(server.state, None)
     assert apply_p is True and wake_reason, "legacy first_turn must auto-attach MCP when resumed session is cold"
 
-    # 3) Subsequent POST /mcp 200 clears pending 401 completely
-    out_log.write_text('INFO: 192.178.21.7:0 - "POST /mcp HTTP/1.1" 200 OK\n', encoding="utf-8")
+    # 3) During an active turn with real POST /mcp 200 traffic, MCP reports live warm (●MCP可用) and count_lsm_tool_calls reads out_log
+    out_log.write_text('INFO: 192.178.21.7:0 - "POST /mcp HTTP/1.1" 200 OK\n' * 10, encoding="utf-8")
     os.utime(out_log, (time.time() + 2, time.time() + 2))
-    st_ok = mcp_health.get_mcp_link_status(server.state)
-    assert st_ok["state"] != "auth_expired"
+    assert mcp_health.count_lsm_tool_calls() == 8  # 10 POST /mcp 200 minus 2 handshake calls
 
-    # 4) 2 consecutive POST /mcp 401s immediately trigger auth_expired
-    out_log.write_text(
-        'INFO: 192.178.21.7:0 - "POST /mcp HTTP/1.1" 401 Unauthorized\n'
-        'INFO: 192.178.21.7:0 - "POST /mcp HTTP/1.1" 401 Unauthorized\n',
-        encoding="utf-8",
+    async def _check_busy_states():
+        async with server.state.turn_lock:
+            st_live = mcp_health.get_mcp_link_status(server.state)
+            assert st_live["state"] == "warm" and st_live["reason"] == "active_mcp_2xx"
+
+            # 4) Heartbeat while turn_lock is held must NEVER double-count turn_count
+            ext_hb = server.ExtensionConnection(
+                ws=SimpleNamespace(send_text=AsyncMock()),
+                client_id="ext_hb",
+                profile_id="default",
+                url="https://gemini.google.com/app",
+                editor_ready=True,
+            )
+            server.state.session.reset()
+            _apply_hello_update(
+                server.state,
+                ext_hb,
+                {"url": "https://gemini.google.com/app/new123456", "userTurns": 1, "contextStats": {"turns": 1, "estInTokens": 500}},
+            )
+            assert server.state.session.turn_count == 0, "mid-turn heartbeat must NOT increment settled turn_count"
+
+    asyncio.run(_check_busy_states())
+
+    # 5) Auto-handoff guard: turn_count == 1 at 65% (<95%) must NOT hijack Turn 1 into a new window
+    ext_ho = server.ExtensionConnection(
+        ws=SimpleNamespace(send_text=AsyncMock()),
+        client_id="ext_ho",
+        profile_id="default",
+        url="https://gemini.google.com/app/conv_ho_1",
+        active_model="Neon",
+        chat_mode="Task",
+        editor_ready=True,
     )
-    os.utime(out_log, (time.time() + 4, time.time() + 4))
-    st_double = mcp_health.get_mcp_link_status(server.state)
-    assert st_double["state"] == "auth_expired" and st_double["reason"] == "oauth_401"
+    monkeypatch.setattr(server.state, "extensions", {"ext_ho": ext_ho})
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(server.state, "record_last_session", lambda *a, **kw: None)
+    server.state.session.reset()
+    server.state.session.turn_count = 1
+    server.state.session.est_output_tokens = 165000  # 66% of 250K
+    handoff_called = []
+
+    async def fake_handoff(*_a, **_kw):
+        handoff_called.append(True)
+        return True, "brief", str(tmp_path / "h.md")
+
+    async def fake_exec_ok(_ext, _prompt, _imgs, **kw):
+        yield {"kind": "delta", "text": "ok"}
+        yield {"kind": "done", "final_text": "ok", "tool_cards": 1, "in_tokens": 10, "out_tokens": 10}
+
+    from bridge.srv import stream_core
+    monkeypatch.setattr(stream_core, "perform_handoff", fake_handoff)
+    monkeypatch.setattr(server, "execute_web_turn", fake_exec_ok)
+
+    async def _run_msg():
+        return [c async for c in server.stream_turn_chunks({"contents": [{"role": "user", "parts": [{"text": "继续"}]}]}, "gemini-web")]
+
+    asyncio.run(_run_msg())
+    assert handoff_called == [], "auto_handoff must NOT prematurely hijack a 1-turn conversation below 95%"

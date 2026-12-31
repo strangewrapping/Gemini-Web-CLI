@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_version_synced_and_upstream_auto_updater_removed() -> None:
-    assert APP_VERSION == "1.5.30"
+    assert APP_VERSION == "1.5.31"
     assert not hasattr(updater_mod, "check_for_updates")
     assert not hasattr(updater_mod, "run_safe_update")
 
