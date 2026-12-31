@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from bridge.gemini_sse import estimate_tokens
 
 from .config_helpers import _extract_conv_id
-from .mcp_health import get_mcp_link_status, mark_mcp_cold_for_new_chat
+from .mcp_health import get_mcp_link_status
 from .state import ExtensionConnection
 
 logger = logging.getLogger("gemini_bridge")
@@ -342,9 +342,8 @@ async def perform_handoff(state: Any, ext: ExtensionConnection, execute_web_turn
     if new_chat_has_dom_state:
         await restore_new_chat_preferences(state, ext, fallback_think=prev_think)
 
-    state.session.reset()
+    state.reset_conversation_state(reason="handoff_new_chat")
     ext.url = new_url
-    mark_mcp_cold_for_new_chat(state, reason="handoff_new_chat")
     state.session.pending_handoff_brief = combined_brief
     state.session.last_handoff_path = str(handoff_file.resolve())
     state.session.last_handoff_meta = {

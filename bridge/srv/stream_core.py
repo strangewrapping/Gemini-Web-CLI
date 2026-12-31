@@ -22,7 +22,6 @@ from .mcp_health import (
     is_mcp_disconnect_reply,
     is_mcp_enabled,
     mark_mcp_auth_expired,
-    mark_mcp_cold_for_new_chat,
     mark_mcp_disconnected,
     mark_mcp_warm,
 )
@@ -146,9 +145,7 @@ async def stream_turn_chunks(
             except Exception as exc:
                 yield build_gemini_chunk(f"Failed to open new chat: `{exc}`", finish_reason="STOP", model_version=model_alias)
                 return
-            state.session.reset()
-            state.clear_pending_handoff()
-            mark_mcp_cold_for_new_chat(state, reason="new_conversation")
+            state.reset_conversation_state(reason="new_conversation", clear_handoff=True)
             ephemeral_started_fresh = True
             if isinstance(opened.get("tabId"), int) and opened.get("tabId") > 0:
                 pinned_tab_id = int(opened["tabId"])
@@ -224,8 +221,13 @@ async def stream_turn_chunks(
             t_per_card = int(cg.get("est_tokens_per_tool_card") or 2000)
             hard_tok = int(cg.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS)
             thr_pct = int(policy["auto_handoff_threshold_pct"])
-            ctx_pct_now = (state.session.total_est_tokens(t_per_card) / max(1, hard_tok)) * 100.0
-            if not ephemeral_req and policy["auto_handoff"] and state.session.turn_count >= 1 and ctx_pct_now >= thr_pct:
+            ctx_pct_now = (state.session.total_est_tokens(t_per_card, include_live=False) / max(1, hard_tok)) * 100.0
+            if (
+                not ephemeral_req
+                and policy["auto_handoff"]
+                and ctx_pct_now >= thr_pct
+                and (state.session.turn_count >= 2 or ctx_pct_now >= 95.0)
+            ):
                 yield build_gemini_chunk(
                     f"> [自动滚存交接：当前上下文已达 {int(round(ctx_pct_now))}%（阈值 {thr_pct}% / {state.session.turn_count} 轮）— 保留最近 {policy['retain_recent_pct']}% 原文、压缩更早上文并交接到新会话...]\n\n",
                     model_version=model_alias,

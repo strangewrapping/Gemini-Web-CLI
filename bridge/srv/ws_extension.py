@@ -198,16 +198,18 @@ def _apply_hello_update(state: Any, conn: ExtensionConnection, msg: dict) -> Non
         conn.profile_id = str(msg["profileId"])
     if msg.get("tabId") is not None:
         conn.tab_id = msg.get("tabId")
+    turn_busy = bool(getattr(state, "turn_lock", None) and state.turn_lock.locked())
     prev_cid = _extract_conv_id(conn.url)
     if msg.get("url") is not None:
         conn.url = str(msg.get("url") or "")
     new_cid = _extract_conv_id(conn.url)
     cur_sess_cid = str(getattr(state.session, "conv_id", "") or "").strip()
-    if new_cid:
-        if (prev_cid and prev_cid != new_cid) or (cur_sess_cid and cur_sess_cid != new_cid):
+    if not turn_busy:
+        if new_cid:
+            if (prev_cid and prev_cid != new_cid) or (cur_sess_cid and cur_sess_cid != new_cid):
+                state.session.reset()
+        elif prev_cid or cur_sess_cid or (isinstance(msg.get("userTurns"), int) and msg["userTurns"] == 0):
             state.session.reset()
-    elif prev_cid or cur_sess_cid or (isinstance(msg.get("userTurns"), int) and msg["userTurns"] == 0 and not state.turn_lock.locked()):
-        state.session.reset()
     if msg.get("activeModel") is not None:
         conn.active_model = str(msg.get("activeModel") or "")
     if "thinkingLevel" in msg:
@@ -224,20 +226,21 @@ def _apply_hello_update(state: Any, conn: ExtensionConnection, msg: dict) -> Non
         conn.available_thinking_levels = [str(x) for x in msg["availableThinkingLevels"]]
     if isinstance(msg.get("aaStats"), dict):
         conn.aa_stats = msg["aaStats"]
-    if conn.url and hasattr(state, "bind_session_conversation"):
-        state.bind_session_conversation(conn.url, profile_id=conn.profile_id, restore=True)
-    elif conn.url and hasattr(state, "restore_session_metrics_for_conv"):
-        state.restore_session_metrics_for_conv(conn.profile_id, conn.url)
-    ctx_stats = msg.get("contextStats")
-    if isinstance(ctx_stats, dict) and int(ctx_stats.get("turns") or 0) > 0:
-        state.session.turn_count = max(state.session.turn_count, int(ctx_stats.get("turns") or 0))
-        state.session.est_input_tokens = max(state.session.est_input_tokens, int(ctx_stats.get("estInTokens") or 0))
-        state.session.est_output_tokens = max(state.session.est_output_tokens, int(ctx_stats.get("estOutTokens") or 0))
-        state.session.tool_card_count = max(state.session.tool_card_count, int(ctx_stats.get("toolCards") or 0))
-    elif isinstance(msg.get("userTurns"), int) and msg["userTurns"] > state.session.turn_count:
-        state.session.turn_count = msg["userTurns"]
-        if state.session.est_input_tokens == 0:
-            state.session.est_input_tokens = msg["userTurns"] * 1200
+    if not turn_busy:
+        if conn.url and hasattr(state, "bind_session_conversation"):
+            state.bind_session_conversation(conn.url, profile_id=conn.profile_id, restore=True)
+        elif conn.url and hasattr(state, "restore_session_metrics_for_conv"):
+            state.restore_session_metrics_for_conv(conn.profile_id, conn.url)
+        ctx_stats = msg.get("contextStats")
+        if isinstance(ctx_stats, dict) and int(ctx_stats.get("turns") or 0) > 0:
+            state.session.turn_count = max(state.session.turn_count, int(ctx_stats.get("turns") or 0))
+            state.session.est_input_tokens = max(state.session.est_input_tokens, int(ctx_stats.get("estInTokens") or 0))
+            state.session.est_output_tokens = max(state.session.est_output_tokens, int(ctx_stats.get("estOutTokens") or 0))
+            state.session.tool_card_count = max(state.session.tool_card_count, int(ctx_stats.get("toolCards") or 0))
+        elif isinstance(msg.get("userTurns"), int) and msg["userTurns"] > state.session.turn_count:
+            state.session.turn_count = msg["userTurns"]
+            if state.session.est_input_tokens == 0:
+                state.session.est_input_tokens = msg["userTurns"] * 1200
     conn.editor_ready = bool(msg.get("editorReady", conn.editor_ready))
     if "pageHealthy" in msg:
         conn.page_healthy = bool(msg.get("pageHealthy"))

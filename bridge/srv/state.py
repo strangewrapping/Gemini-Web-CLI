@@ -65,14 +65,25 @@ class SessionMetrics:
     tool_card_count: int = 0
     est_input_tokens: int = 0
     est_output_tokens: int = 0
+    live_input_tokens: int = 0
+    live_output_tokens: int = 0
+    live_tool_units: int = 0
     pending_handoff_brief: str = ""
     last_handoff_path: str = ""
     last_handoff_meta: Dict[str, Any] = field(default_factory=dict)
     last_failed_prompt: str = ""
     last_error: str = ""
 
-    def total_est_tokens(self, tokens_per_tool: int = 2000) -> int:
-        return self.est_input_tokens + self.est_output_tokens + self.tool_card_count * tokens_per_tool
+    def total_est_tokens(self, tokens_per_tool: int = 2000, *, include_live: bool = True) -> int:
+        settled = self.est_input_tokens + self.est_output_tokens + self.tool_card_count * tokens_per_tool
+        if not include_live:
+            return settled
+        return settled + self.live_input_tokens + self.live_output_tokens + self.live_tool_units * tokens_per_tool
+
+    def clear_live_turn(self) -> None:
+        self.live_input_tokens = 0
+        self.live_output_tokens = 0
+        self.live_tool_units = 0
 
     def reset(self) -> None:
         self.conv_id = ""
@@ -80,6 +91,7 @@ class SessionMetrics:
         self.tool_card_count = 0
         self.est_input_tokens = 0
         self.est_output_tokens = 0
+        self.clear_live_turn()
         self.last_error = ""
 
 
@@ -171,6 +183,17 @@ class BridgeState:
 
     def restore_session_metrics_for_conv(self, profile_id: Optional[str], url_or_conv_id: str) -> bool:
         return _restore_session_metrics_impl(self, profile_id, url_or_conv_id)
+
+    def reset_conversation_state(self, *, reason: str = "new_conversation", clear_handoff: bool = False) -> None:
+        """Single entry point to reset session metrics and mark MCP cold on conversation transitions."""
+        self.session.reset()
+        if clear_handoff:
+            self.clear_pending_handoff()
+        try:
+            from .mcp_health import mark_mcp_cold_for_new_chat
+            mark_mcp_cold_for_new_chat(self, reason=reason)
+        except Exception:
+            pass
 
     def active_profile_id(self) -> str:
         return str((self.config.get("profiles") or {}).get("active") or "default")
@@ -267,11 +290,11 @@ class BridgeState:
         cg = self.config.get("context_guard") or {}
         policy = self.get_context_guard_policy()
         t_per_card = int(cg.get("est_tokens_per_tool_card") or 2000)
-        est_total = self.session.total_est_tokens(t_per_card)
+        est_total = self.session.total_est_tokens(t_per_card, include_live=True)
         soft_tok, hard_tok = int(cg.get("soft_warn_tokens") or 120000), int(cg.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS)
         soft_turns, hard_turns = int(cg.get("soft_warn_turns") or 30), int(cg.get("hard_warn_turns") or 60)
         ctx_pct = min(100, int(round(est_total / max(1, hard_tok) * 100)))
-        if self.session.turn_count > 0 and ctx_pct == 0:
+        if (self.session.turn_count > 0 or (self.turn_lock.locked() and est_total > 0)) and ctx_pct == 0:
             ctx_pct = 1
         thr_pct = int(policy["auto_handoff_threshold_pct"])
         level = "ok"

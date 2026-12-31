@@ -244,8 +244,9 @@ def test_bridge_api_and_mock_extension_e2e(tmp_path: Path, monkeypatch: pytest.M
             )
             t.join(timeout=5)
             assert r_next.status_code == 200
-            assert "[Session Handoff Brief]" in recorded_commands[-1]["text"]
-            assert "Brief: Goal=Test, Verified=OK." in recorded_commands[-1]["text"]
+            last_prompt_cmd = [c for c in recorded_commands if c.get("type") == "SEND_PROMPT"][-1]
+            assert "[Session Handoff Brief]" in last_prompt_cmd["text"]
+            assert "Brief: Goal=Test, Verified=OK." in last_prompt_cmd["text"]
 
 
 def test_streaming_emits_missing_tail_and_filters_thought_in_non_stream(
