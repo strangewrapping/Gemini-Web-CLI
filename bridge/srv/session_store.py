@@ -4,21 +4,16 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .config_helpers import _extract_conv_id, _sanitize_title_text
+from bridge.constants import DEFAULT_HARD_WARN_TOKENS
+
+from .config_helpers import _extract_conv_id, _sanitize_title_text, _srv_path
 
 logger = logging.getLogger("gemini_bridge")
 _MAX_CONV_METRICS = 40
-
-
-def _srv_path(attr: str, fallback: Path) -> Path:
-    mod = sys.modules.get("bridge.server")
-    val = getattr(mod, attr, None) if mod is not None else None
-    return Path(val) if val is not None else fallback
 
 
 def _load_last_session_doc(state: Any) -> tuple[Path, Dict[str, Any]]:
@@ -252,7 +247,7 @@ def restore_session_metrics_for_conv(state: Any, profile_id: Optional[str], url_
 
     if s_in == 0 and s_out == 0 and s_cards == 0 and s_pct > 0:
         cg = state.config.get("context_guard") if isinstance(state.config.get("context_guard"), dict) else {}
-        hard_tok = max(1, int(cg.get("hard_warn_tokens") or 250000))
+        hard_tok = max(1, int(cg.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS))
         floor_tok = int(round(s_pct * hard_tok / 100.0))
         s_in = int(floor_tok * 0.35)
         s_out = max(0, floor_tok - s_in)

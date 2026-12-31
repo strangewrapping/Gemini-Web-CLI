@@ -12,6 +12,7 @@ from prompt_toolkit.filters import Condition
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
 
+from bridge.constants import VALID_PERMISSION_MODES
 from bridge.i18n import t
 
 from .clipboard import clipboard_set
@@ -220,7 +221,7 @@ def build_keybindings(sess: Any) -> KeyBindings:
     def _on_shift_tab(event) -> None:
         with sess.state_lock:
             cur = str(((sess.state_cache.get("data") or {}).get("config") or {}).get("permission_mode") or "ask").lower()
-        order = ["readonly", "ask", "auto"]
+        order = VALID_PERMISSION_MODES
         nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "ask"
         threading.Thread(target=set_permission_mode_sync, args=(sess, nxt), kwargs={"silent": True}, daemon=True).start()
 

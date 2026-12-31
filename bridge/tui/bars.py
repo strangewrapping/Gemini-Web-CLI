@@ -11,6 +11,7 @@ from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style as PTStyle
 from prompt_toolkit.utils import get_cwidth
 
+from bridge.constants import DEFAULT_HARD_WARN_TOKENS
 from bridge.i18n import get_language
 
 from .commands import resolve_approval_async
@@ -277,7 +278,7 @@ def build_status_bar(sess: Any) -> StyleAndTextTuples:
         )
         turns = int(sess_st.get("turn_count") or 0)
         est_tok = int(sess_st.get("est_total_tokens") or 0)
-        hard_tok = max(1, int(sess_st.get("hard_warn_tokens") or 250000))
+        hard_tok = max(1, int(sess_st.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS))
         ctx_pct = int(sess_st.get("context_pct")) if sess_st.get("context_pct") is not None else min(100, round(est_tok / hard_tok * 100))
         if turns > 0 and ctx_pct == 0:
             ctx_pct = 1

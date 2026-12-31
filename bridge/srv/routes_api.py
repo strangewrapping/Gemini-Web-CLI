@@ -16,22 +16,18 @@ from typing import Any, Dict
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from bridge.constants import VALID_PERMISSION_MODES
 from bridge.features.updater import MIN_EXTENSION_VERSION, is_extension_outdated
 from bridge.i18n import get_language, t
 
 from .browser_vis import _control_linux_browser_visibility, _control_macos_browser_visibility, _control_windows_browser_visibility
-from .config_helpers import persist_config as save_config
+from .config_helpers import _srv_path, persist_config as save_config
 from .lease import _trigger_graceful_shutdown
 from .state import SessionMetrics
 from .ws_extension import build_health_payload
 
 logger = logging.getLogger("gemini_bridge")
-
-
-def _srv_path(attr: str, fallback: Path) -> Path:
-    mod = sys.modules.get("bridge.server")
-    val = getattr(mod, attr, None) if mod is not None else None
-    return Path(val) if val is not None else fallback
+_PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
 
 
 def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
@@ -132,7 +128,7 @@ def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
     async def api_add_profile(request: Request) -> JSONResponse:
         body = await request.json()
         raw_id = str(body.get("id") or "").strip()
-        if not raw_id or not re.match(r"^[a-zA-Z0-9_-]{1,32}$", raw_id):
+        if not raw_id or not _PROFILE_ID_RE.match(raw_id):
             raise HTTPException(status_code=400, detail="Profile ID must match ^[a-zA-Z0-9_-]{1,32}$.")
         pdir = _srv_path("PROFILES_DIR", state._default_root / "profiles")
         profiles = state.config.setdefault("profiles", {"root_dir": str(pdir), "active": "default", "items": {}})
@@ -152,7 +148,7 @@ def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
     async def api_delete_profile(request: Request) -> JSONResponse:
         body = await request.json()
         raw_id = str(body.get("id") or "").strip()
-        if not raw_id or not re.match(r"^[a-zA-Z0-9_-]{1,32}$", raw_id):
+        if not raw_id or not _PROFILE_ID_RE.match(raw_id):
             raise HTTPException(status_code=400, detail="Profile ID must match ^[a-zA-Z0-9_-]{1,32}$.")
         if raw_id.lower() == "default":
             raise HTTPException(status_code=400, detail="Cannot delete default profile.")
@@ -265,7 +261,7 @@ def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
     @app.post("/api/permission")
     async def api_set_permission_mode(request: Request) -> JSONResponse:
         mode = str((await request.json()).get("mode") or "").strip().lower()
-        if mode not in {"readonly", "ask", "auto"}:
+        if mode not in VALID_PERMISSION_MODES:
             raise HTTPException(status_code=400, detail="Permission mode must be 'readonly', 'ask', or 'auto'.")
         state.config["permission_mode"] = mode
         if mode == "readonly":

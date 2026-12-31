@@ -13,6 +13,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from bridge.constants import get_lsm_standalone_root
+
 from .config_helpers import _extract_conv_id
 
 DEFAULT_IDLE_TTL_S = 3600.0  # 60 minutes (paired with LSM 4h idle timeout)
@@ -37,12 +39,7 @@ _MCP_HTTP_LINE_RE = re.compile(r'"POST\s+/mcp(?:\?[^"]*)?\s+HTTP/[0-9.]+"\s+(\d{
 
 
 def _lsm_root() -> Optional[Path]:
-    env_root = os.environ.get("LSM_STANDALONE_ROOT", "").strip()
-    if env_root:
-        return Path(env_root)
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return None
-    return Path(r"D:\LSM-Standalone")
+    return get_lsm_standalone_root(respect_pytest=True)
 
 
 def is_mcp_enabled(state: Any) -> bool:

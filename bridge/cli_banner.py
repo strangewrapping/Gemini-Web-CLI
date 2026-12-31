@@ -18,6 +18,7 @@ from rich.text import Text
 
 from bridge.features import APP_VERSION, MIN_EXTENSION_VERSION, is_extension_outdated
 from bridge.i18n import get_language, t
+from bridge.tui.retheme import format_think_badge
 
 from .cli_completer import get_slash_commands
 from .cli_theme import _read_solo_lsm_badge, _truncate_for_cols, format_model_display, get_ui_theme, theme_colors
@@ -122,12 +123,7 @@ def print_banner(console: Console, base_url: str, st: Optional[Dict[str, Any]], 
     raw_think = str(ext.get("thinking_level") or "").strip() if ext else str(cfg.get("thinking_level") or "").strip()
     if not raw_think and is_auto_model:
         raw_think = "auto"
-    think_map = (
-        {"low": "Low", "medium": "Med", "high": "High", "auto": "Auto", "低": "Low", "中": "Med", "高": "High", "自动": "Auto"}
-        if is_en
-        else {"low": "低", "medium": "中", "high": "高", "auto": "自动"}
-    )
-    think_lbl = think_map.get(raw_think.strip().lower(), raw_think.strip()) if raw_think else ""
+    think_lbl = format_think_badge(raw_think, is_en=is_en) if raw_think else ""
     think = (f" · Think:{think_lbl}" if is_en else f" · 思考:{think_lbl}") if think_lbl else ""
     default_mode = str(cfg.get("gemini_mode") or "chat").title()
     sess_turns = int(sess.get("turn_count") or 0)

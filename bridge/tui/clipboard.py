@@ -17,7 +17,7 @@ import httpx
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
 
-from bridge.media_store import EXT_TO_MIME
+from bridge.media_store import EXT_TO_MIME, SUPPORTED_IMAGE_EXTS
 
 CF_BITMAP = 2
 CF_DIB = 8
@@ -26,7 +26,7 @@ CF_HDROP = 15
 CF_DIBV5 = 17
 GMEM_MOVEABLE = 0x0002
 
-SUPPORTED_PASTE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+SUPPORTED_PASTE_IMAGE_EXTS = SUPPORTED_IMAGE_EXTS
 SUPPORTED_PASTE_FILE_EXTS = set(EXT_TO_MIME.keys())
 EXT_TO_IMAGE_MIME = dict(EXT_TO_MIME)
 

@@ -21,6 +21,7 @@ from prompt_toolkit.styles import Style as PTStyle
 from rich.console import Console
 from rich.rule import Rule
 
+from bridge.constants import DEFAULT_HARD_WARN_TOKENS
 from bridge.features import FeatureRouter
 from bridge.i18n import available_languages, get_language, set_language, t
 
@@ -59,7 +60,7 @@ def build_bottom_toolbar(state_cache: Dict[str, Any], client: httpx.Client, base
     chunks.append(f"<style fg='#c4b5fd'><b>{model}</b></style><style fg='#94a3b8'>{think} · {mode}</style>")
 
     turns = int(sess.get("turn_count") or 0)
-    hard_tok = max(1, int(sess.get("hard_warn_tokens") or 250000))
+    hard_tok = max(1, int(sess.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS))
     ctx_pct = min(100, round(int(sess.get("est_total_tokens") or 0) / hard_tok * 100))
     ctx_col = "#f87171" if ctx_pct >= 85 else ("#fbbf24" if ctx_pct >= 50 else "#7dd3fc")
     chunks.append(f"<style fg='{ctx_col}'>{t('cli.status.context', turns=turns, pct=ctx_pct)}</style>")

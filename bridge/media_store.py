@@ -100,6 +100,7 @@ EXT_TO_MIME = {
     ".wav": "audio/wav",
 }
 ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+SUPPORTED_IMAGE_EXTS = frozenset(ext for ext, mime in EXT_TO_MIME.items() if mime in ALLOWED_IMAGE_MIMES)
 ALLOWED_VIDEO_MIMES = frozenset({"video/mp4", "video/webm"})
 ALLOWED_DOC_MIMES = frozenset(
     {

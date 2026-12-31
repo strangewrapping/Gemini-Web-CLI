@@ -16,6 +16,7 @@ from typing import Any, Dict
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
+from bridge.constants import is_auto_model_name
 from bridge.features.updater import APP_VERSION as BRIDGE_VERSION, MIN_EXTENSION_VERSION
 
 from .config_helpers import _extract_conv_id, persist_config as save_config
@@ -211,7 +212,7 @@ def _apply_hello_update(state: Any, conn: ExtensionConnection, msg: dict) -> Non
         conn.active_model = str(msg.get("activeModel") or "")
     if "thinkingLevel" in msg:
         conn.thinking_level = str(msg.get("thinkingLevel") or "")
-    elif conn.active_model.strip().lower() in {"auto", "自动", "gemini auto"}:
+    elif is_auto_model_name(conn.active_model):
         conn.thinking_level = ""
     if msg.get("chatMode"):
         inc = str(msg.get("chatMode"))
@@ -254,7 +255,7 @@ def _apply_ack_update(state: Any, conn: ExtensionConnection, mtype: str, msg: di
             conn.active_model = str(msg["activeModel"])
         if "thinkingLevel" in msg:
             conn.thinking_level = str(msg.get("thinkingLevel") or "")
-        elif conn.active_model.strip().lower() in {"auto", "自动", "gemini auto"}:
+        elif is_auto_model_name(conn.active_model):
             conn.thinking_level = ""
         if isinstance(msg.get("models"), list) and msg["models"]:
             conn.available_models = [str(x) for x in msg["models"]]

@@ -7,6 +7,7 @@ import re
 import time
 from typing import Any, AsyncGenerator, Optional
 
+from bridge.constants import DEFAULT_HARD_WARN_TOKENS
 from bridge.gemini_sse import build_gemini_chunk, estimate_tokens
 from bridge.i18n import get_language, t
 
@@ -237,7 +238,7 @@ async def _handle_history(state: Any, ext: ExtensionConnection, target_chat: str
             ext.url = resumed_url
             cg_h = state.config.get("context_guard") or {}
             t_card_h = int(cg_h.get("est_tokens_per_tool_card") or 2000)
-            hard_h = max(1, int(cg_h.get("hard_warn_tokens") or 250000))
+            hard_h = max(1, int(cg_h.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS))
             pct_h = min(100, int(round(state.session.total_est_tokens(t_card_h) / hard_h * 100)))
             state.record_last_session(
                 pid_h, ext.url, resumed_title,

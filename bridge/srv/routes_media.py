@@ -14,6 +14,7 @@ from typing import Any, List, Optional
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
+from bridge.constants import get_lsm_standalone_root
 from bridge.media_store import (
     ALLOWED_VIDEO_MIMES as _ALLOWED_VIDEO_MIMES,
     MAX_INLINE_IMAGE_BYTES as _MAX_IMAGE_BYTES,
@@ -184,7 +185,8 @@ def register_media_routes(app: FastAPI, state: Any) -> None:
         if target in _downloaded_paths:
             return target
         roots = [state.media_store.media_dir.resolve(), _downloads_dir().resolve(), Path.cwd().resolve()]
-        lsm_sess = Path(os.environ.get("LSM_STANDALONE_ROOT", r"D:\LSM-Standalone")) / "runtime" / "session.json"
+        lsm_root = get_lsm_standalone_root() or Path(r"D:\LSM-Standalone")
+        lsm_sess = lsm_root / "runtime" / "session.json"
         if lsm_sess.is_file():
             try:
                 import json as _json
