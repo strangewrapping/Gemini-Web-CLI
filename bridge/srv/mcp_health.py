@@ -21,7 +21,7 @@ from .config_helpers import _extract_conv_id
 DEFAULT_IDLE_TTL_S = 3600.0  # 60 minutes (paired with LSM 4h idle timeout)
 _HEALTH_CACHE_TTL_S = 4.0
 _TUNNEL_CACHE_TTL_S = 20.0
-_AUTH_401_GRACE_S = 10.0  # Allow Google's automatic OAuth token refresh (404 -> 401 -> 200) to settle
+_ACTIVE_2XX_WINDOW_S = 90.0  # Recent real POST /mcp 2xx confirms live tunnel & active MCP usage
 
 _DISCONNECT_REPLY_RE = re.compile(
     r"(?:(?:local\s*shell\s*mcp|mcp\s*(?:会话|连接|服务|session))"
@@ -63,7 +63,6 @@ def _tracker(state: Any) -> Dict[str, Any]:
             "last_disconnect_ts": 0.0,
             "last_disconnect_reason": "",
             "auth_failed_ts": 0.0,
-            "auth_401_count": 0,
             "last_mcp_2xx_ts": 0.0,
             "health_cache_ts": 0.0,
             "health_cache_url": "",
@@ -196,18 +195,28 @@ def _probe_public_tunnel(mcp_url: str, tr: Dict[str, Any], *, force: bool = Fals
 
 
 def count_lsm_tool_calls() -> int:
-    """Count total CallToolRequest entries in the active LSM process's lsm.err.log."""
+    """Count tool calls via lsm.err.log CallToolRequest and unbuffered lsm.out.log POST /mcp 200."""
     root = _lsm_root()
     if root is None:
         return 0
+    err_calls = 0
     log_path = root / "logs" / "lsm.err.log"
     try:
-        if not log_path.is_file():
-            return 0
-        raw = log_path.read_bytes()
+        if log_path.is_file():
+            err_calls = log_path.read_bytes().count(b"CallToolRequest")
     except OSError:
-        return 0
-    return raw.count(b"CallToolRequest")
+        err_calls = 0
+    out_calls = 0
+    out_path = root / "logs" / "lsm.out.log"
+    try:
+        if out_path.is_file():
+            raw_out = out_path.read_bytes()
+            post_200 = raw_out.count(b'"POST /mcp HTTP/1.1" 200')
+            # Subtract up to 2 handshake calls (initialize + tools/list)
+            out_calls = max(0, post_200 - 2)
+    except OSError:
+        out_calls = 0
+    return max(err_calls, out_calls)
 
 
 def _refresh_from_lsm_log(root: Path, pid: int, tr: Dict[str, Any]) -> None:
@@ -235,7 +244,7 @@ def _refresh_from_lsm_log(root: Path, pid: int, tr: Dict[str, Any]) -> None:
 
 
 def _refresh_from_lsm_access_log(root: Path, tr: Dict[str, Any]) -> None:
-    """Inspect lsm.out.log tail for recent POST /mcp 401 Unauthorized vs 2xx responses."""
+    """Inspect lsm.out.log tail strictly for positive POST /mcp 2xx proof (never false-alarm on OAuth 401 handshakes)."""
     out_path = root / "logs" / "lsm.out.log"
     try:
         st = out_path.stat()
@@ -246,32 +255,26 @@ def _refresh_from_lsm_access_log(root: Path, tr: Dict[str, Any]) -> None:
     tr["out_log_mtime"] = st.st_mtime
     try:
         with out_path.open("rb") as fh:
-            fh.seek(max(0, st.st_size - 4096))
+            fh.seek(max(0, st.st_size - 8192))
             tail = fh.read().decode("utf-8", errors="replace")
     except OSError:
         return
-    last_code = 0
-    trailing_401 = 0
+    seen_2xx = False
     for ln in tail.splitlines():
         m = _MCP_HTTP_LINE_RE.search(ln)
         if m:
             code = int(m.group(1))
-            last_code = code
-            if code == 401:
-                trailing_401 += 1
-            elif 200 <= code < 300:
-                trailing_401 = 0
-    if last_code == 401:
+            if 200 <= code < 300:
+                seen_2xx = True
+    if seen_2xx:
         age = max(0.0, time.time() - st.st_mtime)
         obs_ts = time.monotonic() - age
-        if float(tr.get("auth_failed_ts") or 0.0) <= 0.0:
-            tr["auth_failed_ts"] = obs_ts
-        tr["auth_401_count"] = max(int(tr.get("auth_401_count") or 0), trailing_401)
-    elif 200 <= last_code < 300:
-        tr["auth_failed_ts"] = 0.0
-        tr["auth_401_count"] = 0
-        age = max(0.0, time.time() - st.st_mtime)
-        tr["last_mcp_2xx_ts"] = max(float(tr.get("last_mcp_2xx_ts") or 0.0), time.monotonic() - age)
+        tr["last_mcp_2xx_ts"] = max(float(tr.get("last_mcp_2xx_ts") or 0.0), obs_ts)
+        if obs_ts >= float(tr.get("auth_failed_ts") or 0.0):
+            tr["auth_failed_ts"] = 0.0
+        if obs_ts >= float(tr.get("last_disconnect_ts") or 0.0):
+            tr["last_disconnect_ts"] = 0.0
+            tr["last_disconnect_reason"] = ""
 
 
 def record_web_mcp_probe(
@@ -344,7 +347,6 @@ def mark_mcp_warm(state: Any, pid: Optional[int] = None, conv_id: Optional[str] 
     tr["last_disconnect_ts"] = 0.0
     tr["last_disconnect_reason"] = ""
     tr["auth_failed_ts"] = 0.0
-    tr["auth_401_count"] = 0
     if tr.get("web_chip_state") != "present":
         tr["web_chip_state"] = "present"
         tr["web_chip_checked_at"] = time.time()
@@ -369,7 +371,6 @@ def mark_mcp_auth_expired(state: Any) -> None:
     tr = _tracker(state)
     now = time.monotonic()
     tr["auth_failed_ts"] = now
-    tr["auth_401_count"] = max(2, int(tr.get("auth_401_count") or 0) + 1)
     tr["last_disconnect_ts"] = now
     tr["last_disconnect_reason"] = "oauth_401"
 
@@ -498,16 +499,18 @@ def get_mcp_link_status(
             _refresh_from_lsm_log(root, pid, tr)
         _refresh_from_lsm_access_log(root, tr)
 
+    now_m = time.monotonic()
+    turn_lock = getattr(state, "turn_lock", None)
+    turn_busy = bool(turn_lock is not None and callable(getattr(turn_lock, "locked", None)) and turn_lock.locked())
     tunnel_ok = _probe_public_tunnel(mcp_url, tr, force=force_probe) if (probe_http and local_ok and mcp_url) else tr.get("tunnel_cache_ok")
     last_warm = float(tr.get("last_warm_ts") or 0.0)
     last_disc = float(tr.get("last_disconnect_ts") or 0.0)
     auth_fail = float(tr.get("auth_failed_ts") or 0.0)
-    auth_401_cnt = int(tr.get("auth_401_count") or 0)
     last_2xx = float(tr.get("last_mcp_2xx_ts") or 0.0)
     warm_pid = int(tr.get("warm_pid") or 0)
-    auth_pending = bool(auth_fail > max(last_warm, 0.0))
-    auth_expired = bool(auth_pending and (auth_401_cnt >= 2 or (time.monotonic() - auth_fail) >= _AUTH_401_GRACE_S))
-    recent_tunnel_2xx = bool(local_ok and last_2xx > 0.0 and (time.monotonic() - last_2xx) <= 90.0)
+    recent_tunnel_2xx = bool(local_ok and last_2xx > 0.0 and (now_m - last_2xx) <= _ACTIVE_2XX_WINDOW_S)
+    # Only explicit Gemini 401 failures set auth_expired, and NEVER during an active turn or after a fresher 2xx
+    auth_expired = bool(not turn_busy and auth_fail > max(last_warm, last_2xx, 0.0))
     tunnel_effective_ok = True if (tunnel_ok is False and not force_probe and recent_tunnel_2xx) else tunnel_ok
 
     if not local_ok:
@@ -515,7 +518,7 @@ def get_mcp_link_status(
     elif tunnel_effective_ok is False:
         base_out["checks"]["tunnel_auth"] = {"ok": False, "state": "offline", "detail": "公网隧道不可达"}
     elif auth_expired:
-        base_out["checks"]["tunnel_auth"] = {"ok": False, "state": "auth_expired", "detail": "POST /mcp 返回 401，需在网页重新授权"}
+        base_out["checks"]["tunnel_auth"] = {"ok": False, "state": "auth_expired", "detail": "网页端报告 401 鉴权失效，需在网页重新授权"}
     else:
         tun_lbl = "Tailscale 固定域名" if provider == "tailscale" else ("Cloudflare 隧道" if provider == "cloudflare" else "本地通道")
         base_out["checks"]["tunnel_auth"] = {"ok": True, "state": "ok", "detail": f"{tun_lbl}正常"}
@@ -538,8 +541,12 @@ def get_mcp_link_status(
     if web_chip_state == "missing":
         base_out.update({"state": "web_missing", "reason": "web_chip_missing"})
         return base_out
+    if turn_busy and recent_tunnel_2xx:
+        base_out["idle_s"] = max(0, int(now_m - last_2xx))
+        base_out.update({"state": "warm", "reason": "active_mcp_2xx"})
+        return base_out
 
-    now = time.monotonic()
+    now = now_m
     if last_disc > last_warm:
         base_out.update({"state": "cold", "reason": tr.get("last_disconnect_reason") or "after_disconnect"})
         return base_out

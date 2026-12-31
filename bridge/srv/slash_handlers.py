@@ -221,7 +221,7 @@ async def _handle_history(state: Any, ext: ExtensionConnection, target_chat: str
             yield build_gemini_chunk(t("srv.history.switch_err", lang=lang, err=resp.get("error") or t("srv.history.not_found", lang=lang)), finish_reason="STOP", model_version=model_alias)
             return
         item = resp.get("item") or {}
-        state.session.reset()
+        state.reset_conversation_state(reason="resumed_conversation")
         resumed_url = str(item.get("url") or ext.url or "")
         pid_h = ext.profile_id or state.active_profile_id()
         if resumed_url and hasattr(state, "restore_session_metrics_for_conv"):

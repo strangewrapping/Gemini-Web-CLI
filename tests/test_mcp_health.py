@@ -192,6 +192,8 @@ def test_tui_status_bar_renders_live_mcp_states_and_api_endpoint(tmp_path, monke
 
 
 def test_mcp_401_access_log_sets_auth_expired_and_skips_futile_retry(tmp_path, monkeypatch):
+    import time
+
     monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
     cur_pid = os.getpid()
     _write_session(tmp_path, pid=cur_pid)
@@ -203,9 +205,6 @@ def test_mcp_401_access_log_sets_auth_expired_and_skips_futile_retry(tmp_path, m
         'INFO:     192.178.21.7:0 - "POST /mcp HTTP/1.1" 401 Unauthorized\n',
         encoding="utf-8",
     )
-    import time
-    stale_t = time.time() - 15.0
-    os.utime(out_log, (stale_t, stale_t))
     monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
 
     ext = server.ExtensionConnection(
@@ -231,40 +230,17 @@ def test_mcp_401_access_log_sets_auth_expired_and_skips_futile_retry(tmp_path, m
     monkeypatch.setattr(server.state, "record_last_session", lambda *a, **kw: None)
     server.state._mcp_tracker = None
 
-    st = mcp_health.get_mcp_link_status(server.state)
-    assert st["state"] == "auth_expired" and st["reason"] == "oauth_401"
+    # Protocol-level OAuth 2.1 handshake 404/401 in lsm.out.log must NOT false-alarm auth_expired
+    st_handshake = mcp_health.get_mcp_link_status(server.state)
+    assert st_handshake["state"] == "cold"
 
     calls: list[bool] = []
-
-    async def fake_exec(_ext, _prompt, _imgs, **kw):
-        calls.append(bool(kw.get("apply_prefix")))
-        txt = "Local Shell Mcp 会话刚断连（MCP session with server terminated）。"
-        yield {"kind": "delta", "text": txt}
-        yield {"kind": "done", "final_text": txt, "tool_cards": 0, "in_tokens": 5, "out_tokens": 10}
-
-    monkeypatch.setattr(server, "execute_web_turn", fake_exec)
     body = {"contents": [{"role": "user", "parts": [{"text": "继续"}]}]}
 
     async def collect(req_body):
         return [ch async for ch in server.stream_turn_chunks(req_body, "gemini-web")]
 
-    # 1) Pre-known 401 in lsm.out.log must be blocked at preflight (0 wasted Gemini turns!)
-    chunks = asyncio.run(collect(body))
-    assert len(calls) == 0, "preflight red-light must block BEFORE sending to Gemini when 401 is already active"
-    assert any(
-        isinstance(c.get("bridgeError"), dict) and c["bridgeError"].get("code") == "mcp_auth_expired"
-        for c in chunks
-    )
-
-    # 2) /raw bypasses MCP preflight cleanly
-    raw_chunks = asyncio.run(collect({"contents": [{"role": "user", "parts": [{"text": "/raw 纯聊天"}]}]}))
-    assert len(calls) == 1 and not any(c.get("bridgeError") for c in raw_chunks)
-
-    # 3) Mid-turn 401 (log was healthy before send, Gemini reports 401) must mark auth_expired & skip futile retry
-    calls.clear()
-    out_log.write_text('INFO:     192.178.21.7:0 - "POST /mcp HTTP/1.1" 200 OK\n', encoding="utf-8")
-    server.state._mcp_tracker = None
-
+    # 1) Authoritative mid-turn Gemini 401 reply marks auth_expired & skips futile auto-retry
     async def fake_exec_401(_ext, _prompt, _imgs, **kw):
         calls.append(bool(kw.get("apply_prefix")))
         txt = "Local Shell Mcp 返回了 401 Unauthorized（鉴权已失效，请重新授权）。"
@@ -278,6 +254,27 @@ def test_mcp_401_access_log_sets_auth_expired_and_skips_futile_retry(tmp_path, m
         isinstance(c.get("bridgeEvent"), dict) and c["bridgeEvent"].get("stage") == "mcp_auth_expired"
         for c in mid_chunks
     )
+    st = mcp_health.get_mcp_link_status(server.state)
+    assert st["state"] == "auth_expired" and st["reason"] == "oauth_401"
+
+    # 2) Subsequent turn while auth_expired is blocked at preflight (0 wasted Gemini turns!)
+    calls.clear()
+    chunks = asyncio.run(collect(body))
+    assert len(calls) == 0, "preflight red-light must block BEFORE sending to Gemini when auth_expired is active"
+    assert any(
+        isinstance(c.get("bridgeError"), dict) and c["bridgeError"].get("code") == "mcp_auth_expired"
+        for c in chunks
+    )
+
+    # 3) /raw bypasses MCP preflight cleanly
+    raw_chunks = asyncio.run(collect({"contents": [{"role": "user", "parts": [{"text": "/raw 纯聊天"}]}]}))
+    assert len(calls) == 1 and not any(c.get("bridgeError") for c in raw_chunks)
+
+    # 4) A subsequent real POST /mcp 200 in lsm.out.log automatically clears auth_expired
+    out_log.write_text('INFO:     192.178.21.7:0 - "POST /mcp HTTP/1.1" 200 OK\n', encoding="utf-8")
+    os.utime(out_log, (time.time() + 2, time.time() + 2))
+    st_recovered = mcp_health.get_mcp_link_status(server.state)
+    assert st_recovered["state"] != "auth_expired"
 
 
 def test_mcp_smart_rewakes_on_new_conversation_and_detects_unmounted_reply(tmp_path, monkeypatch):
