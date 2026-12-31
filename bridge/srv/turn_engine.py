@@ -222,8 +222,14 @@ async def execute_web_turn(
                 continue
 
             ev_type = ev.get("type")
-            if ev_type in {"TOOL_EVENT", "TURN_STAGE", "THOUGHT_DELTA", "STREAM_DELTA", "OUTPUT_IMAGES", "OUTPUT_FILES"}:
+            if ev_type in {"TOOL_EVENT", "TURN_STAGE", "THOUGHT_DELTA", "STREAM_DELTA", "OUTPUT_IMAGES", "OUTPUT_FILES", "CHAT_MODE_CHANGED"}:
                 last_activity = time.monotonic()
+            if ev_type == "CHAT_MODE_CHANGED":
+                if ev.get("chatMode"):
+                    ext.chat_mode = str(ev["chatMode"])
+                    is_task_mode = (ext.chat_mode.strip().lower() == "task")
+                    _sync_live_context(force_lsm=False)
+                continue
             if ev_type == "TOOL_EVENT":
                 ev_st = str(ev.get("status") or "").lower()
                 if ev_st in {"pending_approval", "blocked_readonly"}:
@@ -316,6 +322,9 @@ async def execute_web_turn(
                 yield {"kind": "error", "code": code, "error": err_msg, "dispatch_phase": str(ev.get("dispatchPhase") or "")}
                 return
             elif ev_type == "TURN_DONE":
+                if ev.get("chatMode"):
+                    ext.chat_mode = str(ev["chatMode"])
+                    is_task_mode = (ext.chat_mode.strip().lower() == "task")
                 final_text = ev.get("finalText") or out_text_acc
                 dom_tool_cards = int(ev.get("toolCards") or 0)
                 lsm_calls_after = count_lsm_tool_calls()

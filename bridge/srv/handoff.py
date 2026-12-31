@@ -27,8 +27,20 @@ def _canon_think(raw: Any) -> str:
 
 
 async def restore_new_chat_preferences(state: Any, ext: ExtensionConnection, *, fallback_think: str = "") -> None:
-    """Re-apply preferred model & thinking level after NEW_CHAT resets Gemini Web defaults."""
+    """Re-apply preferred chat/task mode, model & thinking level after NEW_CHAT resets Gemini Web defaults."""
     cfg = state.config or {}
+    desired_mode = str(cfg.get("gemini_mode") or "").strip().lower()
+    if desired_mode in {"chat", "task"}:
+        cur_mode = str(getattr(ext, "chat_mode", "") or "").strip().lower()
+        if cur_mode != desired_mode:
+            try:
+                cm = await state.send_ext_request(ext, {"type": "SWITCH_CHAT_MODE", "target": desired_mode}, timeout_s=8.0)
+                if isinstance(cm, dict) and cm.get("ok"):
+                    ext.chat_mode = str(cm.get("chatMode") or desired_mode.title())
+                    await asyncio.sleep(0.3)
+            except Exception as exc:
+                logger.debug("Post-new-chat SWITCH_CHAT_MODE skipped: %s", exc)
+
     actual_mode = str(getattr(ext, "chat_mode", "") or cfg.get("gemini_mode") or "chat").strip().lower()
     desired_model = str(cfg.get("preferred_model") or "").strip()
     switched_model = False
@@ -311,13 +323,15 @@ async def perform_handoff(state: Any, ext: ExtensionConnection, execute_web_turn
             opened = await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=30.0)
             if isinstance(opened, dict) and opened.get("type") == "NEW_CHAT_DONE" and opened.get("ok"):
                 new_chat_ok = True
-                new_chat_has_dom_state = ("thinkingLevel" in opened or "activeModel" in opened)
+                new_chat_has_dom_state = ("thinkingLevel" in opened or "activeModel" in opened or "chatMode" in opened)
                 if opened.get("url"):
                     new_url = str(opened["url"])
                 if opened.get("activeModel"):
                     ext.active_model = str(opened["activeModel"])
                 if "thinkingLevel" in opened:
                     ext.thinking_level = str(opened.get("thinkingLevel") or "")
+                if opened.get("chatMode"):
+                    ext.chat_mode = str(opened["chatMode"])
                 break
             new_chat_err = str((opened or {}).get("error") or "NEW_CHAT did not confirm ready")
         except Exception as exc:

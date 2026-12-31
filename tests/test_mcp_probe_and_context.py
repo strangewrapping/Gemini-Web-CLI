@@ -351,3 +351,70 @@ def test_truth_tiered_mcp_state_heartbeat_isolation_and_first_turn_handoff_guard
 
     asyncio.run(_run_msg())
     assert handoff_called == [], "auto_handoff must NOT prematurely hijack a 1-turn conversation below 95%"
+
+
+def test_restore_new_chat_preferences_restores_task_mode_and_hello_guards_task():
+    from types import SimpleNamespace
+    from bridge.srv.handoff import restore_new_chat_preferences
+    from bridge.srv.ws_extension import _apply_hello_update
+
+    calls: list[dict] = []
+
+    class FakeState:
+        def __init__(self):
+            self.config = {"gemini_mode": "task", "preferred_model": "Neon", "thinking_level": "high"}
+            self.turn_lock = asyncio.Lock()
+            self.session = server.SessionMetrics()
+
+        async def send_ext_request(self, _ext, payload, timeout_s=8.0):
+            calls.append(dict(payload))
+            if payload.get("type") == "SWITCH_CHAT_MODE":
+                return {"type": "CHAT_MODE_RESULT", "ok": True, "chatMode": "Task"}
+            if payload.get("type") == "SWITCH_MODEL":
+                return {"type": "MODELS_LIST", "ok": True, "switched": True, "activeModel": "Neon"}
+            return {"ok": True}
+
+    st = FakeState()
+    ext = SimpleNamespace(
+        client_id="ext_task_1", version="1.3.27-bridge", profile_id="default", tab_id=1,
+        url="https://gemini.google.com/app", active_model="Helium", thinking_level="",
+        chat_mode="Chat", available_models=[], available_thinking_levels=[],
+        aa_stats={}, editor_ready=True, page_healthy=True, page_issue="",
+        page_issue_detail="", capabilities={},
+    )
+
+    asyncio.run(restore_new_chat_preferences(st, ext, fallback_think="high"))
+    assert [c["type"] for c in calls] == ["SWITCH_CHAT_MODE", "SWITCH_MODEL"]
+    assert calls[0]["target"] == "task"
+    assert ext.chat_mode == "Task"
+    assert ext.active_model == "Neon"
+
+    # HELLO with stale chatMode="Chat" must NOT downgrade Task while on /app/<id> or while turn_lock is locked
+    ext.url = "https://gemini.google.com/app/conv_task_99"
+    _apply_hello_update(st, ext, {"url": "https://gemini.google.com/app/conv_task_99", "chatMode": "Chat"})
+    assert ext.chat_mode == "Task"
+
+    async def _check_busy_guard():
+        ext.url = "https://gemini.google.com/app"
+        async with st.turn_lock:
+            _apply_hello_update(st, ext, {"url": "https://gemini.google.com/app", "chatMode": "Chat"})
+        assert ext.chat_mode == "Task"
+
+    asyncio.run(_check_busy_guard())
+
+
+def test_tui_rolling_thought_window_and_combined_lsm_detail():
+    from bridge.tui.turn_ui import format_lsm_busy_detail, render_thought_milestone_lines
+
+    steps = ["Local Shell Mcp"] + [f"步骤 {i}" for i in range(1, 21)]
+    lines = render_thought_milestone_lines(
+        steps, is_light=False, is_en=False, truncate_fn=lambda s, _n: s, max_visible=12
+    )
+    assert len(lines) == 13, "1 collapse header + latest 12 steps"
+    assert "已折叠前面 8 步" in lines[0]
+    assert "步骤 9" in lines[1]
+    assert "步骤 20" in lines[-1]
+    assert not any("Local Shell Mcp" in ln for ln in lines)
+
+    assert format_lsm_busy_detail(32, "在主入口引入背包管理器") == "Local Shell Mcp #32 · 在主入口引入背包管理器"
+    assert format_lsm_busy_detail(32, "Local Shell Mcp") == "Local Shell Mcp #32"
