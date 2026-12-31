@@ -251,7 +251,6 @@
   Object.assign(D, {
     getVisibleConfirmationCards: getVisibleConfirmationCards,
     extractToolCardInfo: extractToolCardInfo,
-    hasCardConfirmButtons: hasCardConfirmButtons,
     isCardPendingApproval: isCardPendingApproval,
     resolveConfirmationCard: resolveConfirmationCard,
     stopTurnWithApprovalCleanup: stopTurnWithApprovalCleanup

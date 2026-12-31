@@ -13,7 +13,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from bridge.features.context_inject import LOCAL_CONTEXT_SEPARATOR
 from bridge.media_store import (
-    ALLOWED_DOC_MIMES,
     ALLOWED_VIDEO_MIMES,
     EXT_TO_MIME,
     MAX_INLINE_IMAGE_BYTES,
@@ -91,7 +90,6 @@ DEFAULT_MODELS: List[Dict[str, Any]] = [
 ]
 
 _MEDIA_DIRECTIVE_RE = re.compile(r'@(img|video|media|attach|doc):(?:"([^"]+)"|\'([^\']+)\'|((?:\\.|[^\s\\，。；：！？（）【】《》])+))')
-_IMG_DIRECTIVE_RE = _MEDIA_DIRECTIVE_RE
 _POSIX_SHELL_UNESCAPE_RE = re.compile(r'\\([ \t\'"()\[\]&;<>|*?$`!])')
 _CJK_RE = re.compile(r"[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
 _USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")

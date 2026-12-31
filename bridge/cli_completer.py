@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Dict, Iterable, Tuple
 
 from prompt_toolkit.completion import Completer, Completion
 
@@ -40,8 +40,6 @@ def get_slash_commands() -> list[Tuple[str, str]]:
         ("/exit", t("cmd.exit")),
     ]
 
-
-SLASH_COMMANDS: list[Tuple[str, str]] = get_slash_commands()
 
 _THINK_SUBS: list[Tuple[str, str]] = [
     ("low", "低 · 快速、高效"),
@@ -170,7 +168,7 @@ SLASH_INLINE_HINTS: Dict[str, str] = {
     "/permissions": "/permissions <readonly|ask|auto>  ·  切换权限模式（同 /perm / Shift+Tab）",
     "/perm": "/perm <readonly|ask|auto>  ·  切换权限模式（同 /permissions / Shift+Tab）",
     "/theme": "/theme [light|dark|toggle]  ·  切换暗黑/明亮界面（与伴生控制窗双向同步）",
-    "/mcp": "/mcp [status|url|pin|restart|stop] 管理单机 LSM，或 /mcp <指令> 本轮调用工具",
+    "/mcp": "/mcp [on|off|check|status|mode|url|pin|restart|stop] 管理单机 LSM，或 /mcp <指令> 本轮调用工具",
     "/lsm": "/lsm [status|url|pin|token|start|restart|stop]  ·  同 /mcp 隧道管理",
     "/browser": "/browser [show|hide|start]  ·  显隐或误关后重启后台 Gemini 窗口",
     "/cd": "/cd <目录路径>  ·  切换只读分析工作区（同 /add-dir，支持拖入文件夹）",

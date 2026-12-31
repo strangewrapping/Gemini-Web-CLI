@@ -19,7 +19,7 @@
 - 新增函数或规则前先检索仓库是否已有同类实现；同一条业务规则只保留唯一出处。
 - 所有重构与修复在独立分支按小步提交（Conventional Commits：`feat:` / `fix:` / `refactor:` / `chore:`），合并前必须通过：
   ```powershell
-  & '.\venv\Scripts\python.exe' -m py_compile bridge\cli.py bridge\server.py bridge\tui_app.py
+  & '.\venv\Scripts\python.exe' -m py_compile bridge\cli.py bridge\server.py bridge\tui\app.py
   $env:PYTHONUTF8 = '1'; & '.\venv\Scripts\pytest.exe' -q
   ```
 - **零凭据泄漏红线**：严禁提交、读取或打印 `secrets.json`、`config.json`、`profiles/`、`logs/`、`extension/src/shared/bridge-bootstrap.js` 及外部 `D:\LSM-Standalone\secrets.json`。

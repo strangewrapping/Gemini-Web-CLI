@@ -35,7 +35,6 @@ from bridge.cli_banner import (
 from bridge.cli_classic import build_bottom_toolbar, run_classic_tui, stream_rich
 from bridge.cli_completer import (
     MENTION_COMPLETIONS,
-    SLASH_COMMANDS,
     SLASH_INLINE_HINTS,
     SLASH_SUBCOMMANDS,
     SlashCompleter,
@@ -80,7 +79,6 @@ HISTORY_PATH = PROJECT_ROOT / "logs" / ".cli_history"
 if os.name == "nt":
     os.system("")
 
-CLI_VERSION = APP_VERSION
 _SHUTDOWN_DONE = False
 _CTRL_HANDLER_REF = None
 

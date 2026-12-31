@@ -7,7 +7,6 @@ and custom commands (.gemini-bridge/commands/*.md) to FeatureRouter.
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -15,7 +14,7 @@ import httpx
 from rich.console import Console
 from rich.table import Table
 
-from bridge.i18n import get_language, t
+from bridge.i18n import t
 
 from .checkpoint import (
     build_review_prompt,
@@ -26,7 +25,6 @@ from .checkpoint import (
 from .context_inject import expand_prompt_mentions
 from .custom_commands import CustomCommand, discover_custom_commands
 from .lsm_workspace import (
-    copy_to_clipboard,
     handle_cd_command,
     handle_lsm_command,
     is_safe_lsm_workspace,
@@ -251,9 +249,6 @@ class FeatureRouter:
 
     def _print_workspace(self, console: Console) -> None:
         print_workspace(self.cwd, console)
-
-    def _copy_to_clipboard(self, text: str) -> bool:
-        return copy_to_clipboard(text)
 
     def _handle_lsm(self, arg: str, console: Console, *, client: Any = None, base_url: str = "") -> None:
         handle_lsm_command(self.cwd, arg, console, client=client, base_url=base_url)

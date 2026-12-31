@@ -213,7 +213,6 @@
   Object.assign(D, {
     extractConversationIdFromUrl: extractConversationIdFromUrl,
     extractRowTitle: extractRowTitle,
-    clickAllConversationsExpandIfCollapsed: clickAllConversationsExpandIfCollapsed,
     listConversations: listConversations,
     openConversationByClick: openConversationByClick,
     findConversationRowElement: findConversationRowElement,

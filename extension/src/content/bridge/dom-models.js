@@ -336,13 +336,8 @@
 
   Object.assign(D, {
     findModelPickerButton: findModelPickerButton,
-    getActiveModelAndThinking: getActiveModelAndThinking,
     getActiveModelLabel: getActiveModelLabel,
     getActiveThinkingLevel: getActiveThinkingLevel,
-    closeVisibleMenus: closeVisibleMenus,
-    collectVisibleMenuItems: collectVisibleMenuItems,
-    normalizeThinkingKey: normalizeThinkingKey,
-    openModelPickerMenu: openModelPickerMenu,
     listModels: listModels,
     switchModel: switchModel,
     switchThinkingLevel: switchThinkingLevel

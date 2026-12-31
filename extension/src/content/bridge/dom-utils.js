@@ -377,7 +377,6 @@
     hasResponseFinishedActionBar: hasResponseFinishedActionBar,
     dismissImageLightboxIfOpen: dismissImageLightboxIfOpen,
     hasActiveToolOrThinkingSpinner: hasActiveToolOrThinkingSpinner,
-    emitQuotaNoticeIfNew: emitQuotaNoticeIfNew,
     detectComposerOrPageError: detectComposerOrPageError
   });
 })(typeof globalThis !== 'undefined' ? globalThis : window);
