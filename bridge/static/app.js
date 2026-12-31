@@ -453,8 +453,12 @@
     const marker = $('contextThresholdMarker');
     if (marker) {
       marker.style.left = thrPct + '%';
-      marker.title = `${tr('lblHandoffThreshold')}: ${thrPct}%`;
+      const trigTok = Math.round(hardTok * (thrPct / 100));
+      marker.title = `${tr('lblHandoffThreshold')}: ${thrPct}% (~${formatCompactTokens(trigTok)} / ${formatCompactTokens(hardTok)})`;
     }
+    document.querySelectorAll('#contextWindowSegmented .seg-btn').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.window) === Number(hardTok));
+    });
     $('cfgArchiveOld').checked = cgCfg.archive_old_chat !== false;
     $('cfgDeleteOld').checked = !!cgCfg.delete_old_chat_after_handoff;
     $('cfgAutoResume').checked = cgCfg.auto_resume_last_chat !== false;

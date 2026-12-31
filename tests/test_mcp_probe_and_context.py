@@ -418,3 +418,54 @@ def test_tui_rolling_thought_window_and_combined_lsm_detail():
 
     assert format_lsm_busy_detail(32, "在主入口引入背包管理器") == "Local Shell Mcp #32 · 在主入口引入背包管理器"
     assert format_lsm_busy_detail(32, "Local Shell Mcp") == "Local Shell Mcp #32"
+
+
+def test_context_window_presets_config_and_slash_subcmd(monkeypatch):
+    from fastapi.testclient import TestClient
+    from bridge.constants import compute_soft_warn_tokens, parse_context_window_tokens
+    from bridge.srv import routes_api, slash_handlers
+
+    assert parse_context_window_tokens("250k") == 250000
+    assert parse_context_window_tokens("500K") == 500000
+    assert parse_context_window_tokens("1m") == 1000000
+    assert parse_context_window_tokens("pro") == 500000
+    assert parse_context_window_tokens("50k") == 100000
+    assert parse_context_window_tokens("2m") == 1000000
+    assert parse_context_window_tokens("invalid") is None
+    assert compute_soft_warn_tokens(500000) == 240000
+
+    monkeypatch.setattr(routes_api, "save_config", lambda _cfg: None)
+    monkeypatch.setattr(slash_handlers, "save_config", lambda _cfg: None)
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(
+        server.state,
+        "config",
+        {
+            "profiles": {"active": "default", "items": {"default": {}}},
+            "context_guard": {
+                "hard_warn_tokens": 250000,
+                "soft_warn_tokens": 120000,
+                "auto_handoff": True,
+                "auto_handoff_threshold_pct": 60,
+                "retain_recent_pct": 15,
+            },
+        },
+    )
+
+    with TestClient(server.app) as client:
+        r = client.post("/api/config", json={"context_guard": {"hard_warn_tokens": 500000}})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["session"]["hard_warn_tokens"] == 500000
+        assert body["session"]["soft_warn_tokens"] == 240000
+
+    chunk = asyncio.run(slash_handlers.handle_handoff_config_subcmd(server.state, "window 1m", "gemini-web"))
+    assert chunk is not None
+    txt = chunk["candidates"][0]["content"]["parts"][0]["text"]
+    assert "1M" in txt and "600K" in txt
+    assert server.state.config["context_guard"]["hard_warn_tokens"] == 1000000
+    assert server.state.config["context_guard"]["soft_warn_tokens"] == 480000
+
+    status_chunk = asyncio.run(slash_handlers.handle_handoff_config_subcmd(server.state, "status", "gemini-web"))
+    status_txt = status_chunk["candidates"][0]["content"]["parts"][0]["text"]
+    assert "1M" in status_txt and "/compact window" in status_txt
