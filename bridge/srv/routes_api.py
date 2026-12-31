@@ -16,7 +16,12 @@ from typing import Any, Dict
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from bridge.constants import VALID_PERMISSION_MODES
+from bridge.constants import (
+    DEFAULT_HARD_WARN_TOKENS,
+    VALID_PERMISSION_MODES,
+    compute_soft_warn_tokens,
+    parse_context_window_tokens,
+)
 from bridge.features.updater import MIN_EXTENSION_VERSION, is_extension_outdated
 from bridge.i18n import get_language, t
 
@@ -95,6 +100,12 @@ def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
                     if "enabled" in cur:
                         cur["enabled"] = bool(cur["enabled"])
                 if section == "context_guard":
+                    raw_cg = patch["context_guard"]
+                    if "hard_warn_tokens" in raw_cg:
+                        parsed_hard = parse_context_window_tokens(raw_cg["hard_warn_tokens"])
+                        cur["hard_warn_tokens"] = parsed_hard if parsed_hard is not None else DEFAULT_HARD_WARN_TOKENS
+                        if "soft_warn_tokens" not in raw_cg:
+                            cur["soft_warn_tokens"] = compute_soft_warn_tokens(cur["hard_warn_tokens"])
                     if "auto_handoff_threshold_pct" in cur:
                         try:
                             cur["auto_handoff_threshold_pct"] = max(30, min(95, int(cur["auto_handoff_threshold_pct"])))

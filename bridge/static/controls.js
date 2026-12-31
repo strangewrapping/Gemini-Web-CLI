@@ -14,6 +14,10 @@
         const enabled = $('cfgMcpEnabled') ? $('cfgMcpEnabled').checked : true;
         const appName = $('cfgAppName').value.trim() || 'Local Shell Mcp';
         const chipQuery = $('cfgChipQuery').value.trim() || 'Local';
+        const activeWinBtn = document.querySelector('#contextWindowSegmented .seg-btn.active');
+        const stNow = getState().currentState;
+        const curHardTok = (stNow && stNow.session && stNow.session.hard_warn_tokens) || 250000;
+        const hardWarnTokens = activeWinBtn ? Number(activeWinBtn.dataset.window) : Number(curHardTok);
         try {
           const updated = await api('/api/config', {
             method: 'POST',
@@ -29,6 +33,7 @@
               },
               media: { auto_open_image: $('cfgAutoOpenMedia').checked },
               context_guard: {
+                hard_warn_tokens: hardWarnTokens,
                 auto_handoff: $('cfgAutoHandoff').checked,
                 auto_handoff_threshold_pct: Number($('cfgHandoffThreshold').value) || 60,
                 retain_recent_pct: Number($('cfgRetainRecent').value),
@@ -237,6 +242,14 @@
     document.querySelectorAll('#modeSegmented .seg-btn').forEach((btn) => {
       btn.onclick = () => {
         document.querySelectorAll('#modeSegmented .seg-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        scheduleSaveConfig();
+      };
+    });
+
+    document.querySelectorAll('#contextWindowSegmented .seg-btn').forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll('#contextWindowSegmented .seg-btn').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
         scheduleSaveConfig();
       };

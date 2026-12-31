@@ -67,7 +67,10 @@ _MCP_LSM_SUBS: list[Tuple[str, str]] = [
     ("stop", "停止单机 local-shell-mcp 并关闭隧道"),
 ]
 _COMPACT_SUBS: list[Tuple[str, str]] = [
-    ("status", "查看自动滚存阈值、留存比例与归档/删旧开关"),
+    ("status", "查看窗口基准、自动滚存阈值、留存比例与归档/删旧开关"),
+    ("window 250k", "上下文基准 250K（省配额，默认）"),
+    ("window 500k", "上下文基准 500K（Pro 均衡推荐）"),
+    ("window 1m", "上下文基准 1M（极限长窗，注意 Pro 配额）"),
     ("threshold 60", "设置自动滚存触发阈值（30~95%）"),
     ("retain 15", "设置最近原文留存比例（0~40%，其余压缩）"),
     ("auto on", "开启达阈值自动滚存交接"),
@@ -157,7 +160,7 @@ MENTION_COMPLETIONS: list[Tuple[str, str]] = [
 
 SLASH_INLINE_HINTS: Dict[str, str] = {
     "/clear": "/clear  ·  清屏并开启全新空白对话（仅清屏用 /cls 或 /clear screen）",
-    "/compact": "/compact [status|threshold 60|retain 15|auto|archive|delete|resume]  ·  压缩滚存上下文",
+    "/compact": "/compact [status|window 500k|threshold 60|retain 15|auto|archive|delete|resume]  ·  压缩滚存上下文",
     "/handoff": "/handoff  ·  同 /compact，压缩滚存并交接到新会话",
     "/context": "/context  ·  查看当前上下文占用比例、滚存阈值与记忆留存策略",
     "/resume": "/resume [编号|关键词]  ·  列出或切回历史会话（如 /resume 1，同 /history）",

@@ -163,6 +163,14 @@
       </div>
 
       <div class="memory-policy-box">
+        <div class="policy-window-row">
+          <span class="policy-label" data-i18n="lblContextWindow">窗口基准</span>
+          <div class="segmented segmented-compact" id="contextWindowSegmented">
+            <button type="button" class="seg-btn active" data-window="250000" data-i18n="win250k" title="250K：省配额、注意力最稳">250K 省配额</button>
+            <button type="button" class="seg-btn" data-window="500000" data-i18n="win500k" title="500K：Pro 均衡推荐，减少频繁交接">500K 均衡</button>
+            <button type="button" class="seg-btn" data-window="1000000" data-i18n="win1m" title="1M：Pro/Ultra 满窗极限，注意滚动配额消耗">1M 极限</button>
+          </div>
+        </div>
         <div class="policy-slider-row">
           <span class="policy-label" data-i18n="lblHandoffThreshold">自动滚存阈值</span>
           <input type="range" id="cfgHandoffThreshold" class="range-input" min="30" max="95" step="5" value="60" />

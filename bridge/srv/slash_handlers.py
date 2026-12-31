@@ -7,7 +7,11 @@ import re
 import time
 from typing import Any, AsyncGenerator, Optional
 
-from bridge.constants import DEFAULT_HARD_WARN_TOKENS
+from bridge.constants import (
+    DEFAULT_HARD_WARN_TOKENS,
+    compute_soft_warn_tokens,
+    parse_context_window_tokens,
+)
 from bridge.gemini_sse import build_gemini_chunk, estimate_tokens
 from bridge.i18n import get_language, t
 
@@ -263,16 +267,20 @@ async def _handle_history(state: Any, ext: ExtensionConnection, target_chat: str
 
 
 async def handle_handoff_config_subcmd(state: Any, arg_str: str, model_alias: str) -> Optional[dict]:
-    """Handle `/handoff status|threshold|retain|auto|archive|delete|resume` and return a chunk or None."""
+    """Handle `/handoff status|window|threshold|retain|auto|archive|delete|resume` and return a chunk or None."""
     parts = arg_str.split()
     sub = parts[0].lower() if parts else ""
-    if sub not in {"status", "config", "threshold", "retain", "auto", "archive", "delete", "resume"}:
+    if sub not in {"status", "config", "window", "budget", "limit", "threshold", "retain", "auto", "archive", "delete", "resume"}:
         return None
     cg_cfg = state.config.setdefault("context_guard", {})
+    hard_now = max(1, int(cg_cfg.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS))
+    hard_lbl = f"{hard_now // 1000000}M" if hard_now % 1000000 == 0 else f"{hard_now // 1000}K"
     if sub in {"status", "config"}:
         pol = state.get_context_guard_policy()
+        trig_k = int(round(hard_now * (pol["auto_handoff_threshold_pct"] / 100.0) / 1000.0))
         msg = (
             "### 记忆与滚存交接策略 (`context_guard`)\n"
+            f"- **上下文窗口基准**: `{hard_lbl}` tokens（当前阈值 `{pol['auto_handoff_threshold_pct']}%` ≈ `{trig_k}K`，`/compact window 250k|500k|1m`）\n"
             f"- **自动滚存**: `{'开启' if pol['auto_handoff'] else '关闭'}` (`/handoff auto on|off`)\n"
             f"- **自动触发阈值**: `{pol['auto_handoff_threshold_pct']}%` (`/handoff threshold 30~95`)\n"
             f"- **最近原文留存比例**: `{pol['retain_recent_pct']}%`（其余 {100 - pol['retain_recent_pct']}% 压缩，`/handoff retain 0~40`）\n"
@@ -283,6 +291,26 @@ async def handle_handoff_config_subcmd(state: Any, arg_str: str, model_alias: st
         return build_gemini_chunk(msg, finish_reason="STOP", model_version=model_alias)
 
     val_raw = parts[1].strip().lower() if len(parts) >= 2 else ""
+    if sub in {"window", "budget", "limit"}:
+        parsed_w = parse_context_window_tokens(val_raw)
+        if parsed_w is None:
+            return build_gemini_chunk(
+                "用法: `/compact window 250k`（省配额） / `/compact window 500k`（Pro 均衡） / `/compact window 1m`（极限长窗）",
+                finish_reason="STOP",
+                model_version=model_alias,
+            )
+        cg_cfg["hard_warn_tokens"] = parsed_w
+        cg_cfg["soft_warn_tokens"] = compute_soft_warn_tokens(parsed_w)
+        save_config(state.config)
+        await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+        pol = state.get_context_guard_policy()
+        w_lbl = f"{parsed_w // 1000000}M" if parsed_w % 1000000 == 0 else f"{parsed_w // 1000}K"
+        trig_k = int(round(parsed_w * (pol["auto_handoff_threshold_pct"] / 100.0) / 1000.0))
+        return build_gemini_chunk(
+            f"已将上下文窗口基准调整为 **`{w_lbl}`**（当前自动滚存阈值 `{pol['auto_handoff_threshold_pct']}%` ≈ **`{trig_k}K`**）。",
+            finish_reason="STOP",
+            model_version=model_alias,
+        )
     if sub in {"threshold", "retain"}:
         m_num = re.search(r"(\d+)", val_raw)
         if not m_num:
