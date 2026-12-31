@@ -1,4 +1,4 @@
-"""Chinese (zh) locale strings for features, router, goal runner, updater, and server messages."""
+"""Chinese (zh) locale strings for features, router, goal runner, and server messages."""
 
 from __future__ import annotations
 

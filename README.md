@@ -3,7 +3,7 @@
 <p align="left">
   <img src="https://img.shields.io/badge/Version-v1.5.28-2563eb" alt="Version v1.5.28" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS-0ea5e9" alt="Windows 10/11 | macOS" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS%20%7C%20Linux-0ea5e9" alt="Windows 10/11 | macOS | Linux" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3b82f6" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/OpenAI%20API-127.0.0.1%20Local-8b5cf6" alt="OpenAI Local API" />
   <img src="https://img.shields.io/badge/No%20Cookie%20Scraping-Not%20a%20Reverse%20Proxy-14b8a6" alt="Not a Reverse Proxy" />
@@ -21,7 +21,7 @@
 ![全屏 TUI 主界面](docs/images/tui-main.png)
 
 ### 2. 按需唤起的新粗野风格伴生控制窗（`/ui`）
-平时隐藏，在 CLI 输入 `/ui` 唤起——支持**窗口原生置顶图钉**（自动记忆置顶状态）、明暗双主题与中英切换；左侧为账号/模型/思考深度/Chat↔Task 与上下文滚存阈值滑块，右侧为官方配额/本地账本、MCP 自动前缀配置与输入文件暂存区：
+平时隐藏，在 CLI 输入 `/ui` 唤起——支持**窗口原生置顶图钉**（自动记忆置顶状态）、明暗双主题与中英切换；左侧为账号/模型/思考深度/Chat↔Task 与上下文滚存阈值滑块，右侧为官方配额/本地账本、MCP 连接与开关面板及输入文件暂存区：
 
 <p align="center">
   <img src="docs/images/ui-control.png" alt="伴生小窗：控制中心与会话上下文" width="380" />
@@ -38,7 +38,7 @@
 | **全屏真彩 TUI（`bridge/tui/`）** | 暗黑霓虹 / 明亮暖纸实时无损切换（`/theme`，与 `/ui` 双向同步）；超过 5 行自动折叠的语法高亮代码卡（`❏` 一键复制）；CJK 精准拖选复制；输入行全宽荧光条；截图、PDF、文件与长文本直接 `Ctrl+V` / `Alt+V` / 右键粘贴为标签。 |
 | **终端看图与大文件下载卡** | 网页生成图片自动落盘并在终端内渲染 **24 位真彩半块预览**（无需安装 Pillow，支持 `[↗]` 看原图 / `[↓]` 存至下载）；PDF / PPT / Word / Excel / ZIP 等文件在生成时即绑定真实下载直链，点 `[↓ 下载]` 通过浏览器原生下载接口后台直下，无需点网页；随时 `/preview <路径>` 预览本地文件。 |
 | **交互审批、排队与插话** | 权限模式支持 `[只读]` → `[询问]` → `[自动]`（`Shift+Tab` 切换）；`[询问]` 模式下终端弹出三选项交互选择器（`↑`/`↓` + `Enter`、`1-3` 或鼠标点击，等待审批不超时，停止任务先自动拒权再停流）；生成期间支持 `Enter` 排队与 **`Alt+S` / `/steer` 立即打断插话**。 |
-| **智能 MCP 链路与会话记忆** | 底栏实时监控 MCP 状态（`●MCP热连` / `●MCP待唤醒` / `●MCP需重授权` / `●MCP离线`），`smart` 模式在新对话首轮自动挂载 `@Chip` 唤醒、热连后免刷屏；按对话 ID 持久化上下文负载，防重启清零与跨对话串台；达阈值自动压缩滚存（`/compact`）并归档至 `handoffs/`。 |
+| **智能 MCP 链路与会话记忆** | 底栏实时监控三段真实 MCP 链路（`●MCP可用` / `●MCP就绪` / `●MCP未检测` / `●MCP目录错位` / `●MCP网页缺失` / `●MCP需重授权` / `●MCP离线` / `●MCP已关`），支持总开关（`/mcp on|off`）、网页 `@` 列表实测（`/mcp check`）与 `smart`（自动按需）/ `manual`（严格手动）两档；按对话 ID 持久化上下文负载，防重启清零与跨对话串台；达阈值自动压缩滚存（`/compact`）并归档至 `handoffs/`。 |
 | **伴生控制窗与后台静默** | `/ui` 支持 Windows 原生置顶（图钉按钮 + 重启自动恢复）与双行不拥挤顶栏；后台浏览器通过 `WS_EX_TOOLWINDOW` 离屏隐藏防 Chromium 降频；官方额度复用单个固定常驻标签页（`pinned`）静默刷新，不反复开关标签页、不抢焦；内置侧边栏断连检测、长文本原子粘贴与提交确认防误判。 |
 | **本地回环接口与长任务** | 暴露本机 `127.0.0.1:18765/v1` OpenAI 兼容接口（SSE 流、`reasoning_content`、Base64 图片）与 `-p --json` 管道模式；支持 `/goal` 多轮长任务闭环、`/plan` 只读规划、`/review` Diff 审查与 `/rewind` Git 快照。 |
 
@@ -56,9 +56,9 @@ git clone https://github.com/strangewrapping/Gemini-Web-CLI.git; cd Gemini-Web-C
 - **启动 / 停止**：双击桌面 **`Gemini-Web-CLI`** 或仓库根目录 **`一键启动-Gemini网页CLI.cmd`**；如需全部关闭，双击 **`一键停止全部.cmd`** 或在 CLI 输入 `/exit`。
 - **可选主题与工程守卫**：
   - 配置 Windows Terminal 霓虹配色：`powershell -NoProfile -ExecutionPolicy Bypass -File '.\Configure-WT-NeonTheme.ps1'`
-  - 安装 Git 提交前守卫（拦截凭据泄漏与超 20 KB 单文件）：`powershell -NoProfile -ExecutionPolicy Bypass -File '.\scripts\Install-GitHooks.ps1'`
+  - 安装 Git 提交前守卫（拦截凭据泄漏与超 30 KB 单文件）：`powershell -NoProfile -ExecutionPolicy Bypass -File '.\scripts\Install-GitHooks.ps1'`
   - 运行全量测试：`$env:PYTHONUTF8 = '1'; & '.\venv\Scripts\pytest.exe' -q`
-- **macOS / Linux**：支持通过 `./install.sh` 初始化，并由 `scripts/mac/` 下的脚本启动与停止。
+- **macOS / Linux**：支持通过 `./install.sh` 初始化，并由 `scripts/mac/` 或 `scripts/linux/` 下的脚本启动与停止。
 
 > [!NOTE]
 > **日常拉取代码更新（100% 保留 `profiles/`、`config.json`、`secrets.json`）** — 本项目已移除自动联网检查上游版本功能，需要同步代码时直接通过 Git 拉取即可：
@@ -73,7 +73,7 @@ git pull --ff-only origin main; .\venv\Scripts\pip.exe install -r requirements.t
 ## 首次使用 3 步上手
 
 ### 环境要求
-- **Windows 10 / 11**（推荐 Windows Terminal + PowerShell 5.1+）或 **macOS**
+- **Windows 10 / 11**（推荐 Windows Terminal + PowerShell 5.1+）、**macOS** 或 **Linux**
 - **Python 3.10+** · **Google Chrome** 或 **Microsoft Edge**
 
 ### 操作步骤
@@ -94,7 +94,7 @@ git pull --ff-only origin main; .\venv\Scripts\pip.exe install -r requirements.t
 
 ## 系统架构与真实模块划分
 
-全仓代码按单一职责拆分为 `<20 KB` 模块化分层，各层职责与实际通信路径如下：
+全仓代码按单一职责拆分为 `<30 KB` 模块化分层，各层职责与实际通信路径如下：
 
 ```mermaid
 flowchart TB
@@ -145,7 +145,7 @@ flowchart TB
 | **`/model`** / **`/think`** / **`/mode`** | 模型 | 模糊切换网页模型、思考深度（`low`/`medium`/`high`/`auto`）或 `chat` / `task` 模式 |
 | **`/permissions`** / **`Shift+Tab`** | 权限 | 切换权限模式：**`[只读]`** → **`[询问]`**（三选项交互审批）→ **`[自动]`** |
 | **`/preview [路径]`** | 媒体 | 预览最近生成的图片/文件卡片，或直接终端内预览指定本地图片、PDF、办公文档 |
-| **`/mcp`** / **`/lsm`** | MCP | 管理本地单机 MCP（`status`/`mode smart|manual|always`/`url`/`pin`/`token`/`start`/`restart`/`stop`）或 `/mcp <指令>` 本轮调工具 |
+| **`/mcp`** / **`/lsm`** | MCP | 管理本地单机 MCP（`on|off`/`check`/`status`/`mode smart|manual`/`url`/`pin`/`token`/`start`/`restart`/`stop`）或 `/mcp <指令>` 本轮调工具 |
 | **`/usage`** / **`/status`** | 监控 | 同步官方额度并查看本地 5h/今日账本（同 `/cost`）/ 查看桥接与页面健康诊断（同 `/doctor`） |
 | **`/goal <目标>`** / **`/plan <任务>`** | 研发 | 多轮自主长任务闭环（`--verify`、`--max`、`resume`）/ 只读规划（`/plan run` 执行） |
 | **`/review`** / **`/rewind`** | Git | 一键审查当前 Git 未提交 Diff / 非侵入 Git 安全快照保存、列表与回滚（同 `/checkpoint`） |
@@ -172,7 +172,7 @@ flowchart TB
 ## 连接 MCP 工具与本机 OpenAI `/v1` 接口
 
 ### 1. 连接 MCP 工具（不锁定特定服务端）
-只要能在 Gemini 网页端「自定义 → 关联应用」挂载的 MCP 均可直接使用，在 `/ui` 的 **MCP 自动前缀** 卡片修改 `应用名` 与 `气泡词` 即可热切换。
+只要能在 Gemini 网页端「自定义 → 关联应用」挂载的 MCP 均可直接使用，在 `/ui` 的 **MCP 连接与开关** 卡片展开高级区修改 `应用名` 与 `气泡词` 即可热切换。
 
 > [!IMPORTANT]
 > Gemini 网页端填写的关联应用名称（例如 `Local Shell Mcp`）必须与 `/ui` 中的应用名及气泡搜索词一致，首轮 `@` 芯片才能准确命中。推荐使用 `/mcp mode smart`（新对话首轮自动唤醒，热连后自动免挂）。
@@ -202,7 +202,7 @@ Get-Content .\error.log | .\venv\Scripts\python.exe -m bridge.cli -p "定位报�
 
 ### 1. 上游基础项目与衍生说明
 - **[Krittof/gemini-web-bridge-cli](https://github.com/Krittof/gemini-web-bridge-cli)**（MIT License）
-  - 本仓库基于上游 `v1.4.3` 基线进行深度二次开发，重构了全屏真彩 TUI（暗黑霓虹 / 明亮暖纸双主题、可折叠代码卡、终端内看图与大文件直链下载卡、三选项权限审批、排队与 `Alt+S` 插话、智能 MCP 链路监控、会话指标持久化），并将全仓拆分为 `<20 KB` 模块化结构。
+  - 本仓库基于上游 `v1.4.3` 基线进行深度二次开发，重构了全屏真彩 TUI（暗黑霓虹 / 明亮暖纸双主题、可折叠代码卡、终端内看图与大文件直链下载卡、三选项权限审批、排队与 `Alt+S` 插话、智能 MCP 链路监控、会话指标持久化），并将全仓拆分为 `<30 KB` 模块化结构。
   - 移植并融合了上游 `v1.4.4`（[PR #20](https://github.com/Krittof/gemini-web-bridge-cli/pull/20) by `@Healway` 及 `f324095`）中的后台侧边栏静默断连检测、长文本原子粘贴与提交确认防误判加固。
   - `extension/` 中的网页桥接协议与自动放行基础逻辑亦继承并扩展自上述上游项目。
 

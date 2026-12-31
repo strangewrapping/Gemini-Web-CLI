@@ -74,7 +74,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger("gemini_bridge")
 
 state = BridgeState(PROJECT_ROOT)
-app = FastAPI(title="Gemini Web Local Bridge", version="1.0.0", lifespan=make_lifespan(state))
+app = FastAPI(title="Gemini Web Local Bridge", version=BRIDGE_VERSION, lifespan=make_lifespan(state))
 
 
 def _companion_origins() -> List[str]:

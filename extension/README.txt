@@ -1,4 +1,4 @@
-Always Allow 自动确认  v1.3.0
+Always Allow 自动确认 + Gemini Bridge  v1.3.25
 ========================================================
 
 在已配置规则的页面出现「Always allow / 始终允许」等工具授权确认卡片时，
@@ -12,7 +12,7 @@ Always Allow 自动确认  v1.3.0
 --------------------------------------------------------
 1. 地址栏打开 chrome://extensions    （Edge 是 edge://extensions）
 2. 打开右上角「开发者模式」。
-3. 点「加载已解压的扩展程序」，选择 always-allow-crx 文件夹。
+3. 点「加载已解压的扩展程序」，选择仓库内的 extension/ 文件夹。
 4. 安装完成会自动打开设置页，确认「启用自动点击」处于打开状态。
 
 注意：扩展安装之前就已经打开的网页不会自动生效，刷新一次即可；
@@ -42,6 +42,7 @@ storage                   保存规则、时序参数与点击统计（session �
 scripting                 为其他已授权站点动态注入内容脚本，以及设置页的「测试 / 拾取」
 alarms                    定时清除工具栏点击角标，防止 Service Worker 休眠后角标残留
 tabs                      定位并控制 gemini.google.com/app 标签页及后台同步官方 Usage limits
+downloads                 通过浏览器原生下载接口后台直下网页生成的大文件与文档
 host_permissions          仅覆盖 https://gemini.google.com/*、googleusercontent.com 与本地 127.0.0.1:18765
 optional_host_permissions 其他站点仅在你显式点击「授权站点」时才向浏览器申请
 
