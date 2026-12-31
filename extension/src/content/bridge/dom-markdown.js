@@ -23,16 +23,25 @@
 
   function extractCodeBlockMarkdown(el) {
     let lang = '';
-    const langEl = el.querySelector('.code-block-decoration span, .language-label, [data-test-id="code-language"]');
+    const langEl = el.querySelector ? el.querySelector('.code-block-decoration span, .language-label, [data-test-id="code-language"]') : null;
     if (langEl) lang = D.normText(langEl.textContent).toLowerCase().replace(/[^a-z0-9_+-]/g, '');
-    const codeEl = el.querySelector('pre code, code, pre');
+    const codeEl = el.querySelector ? el.querySelector('pre code, code, pre') : null;
     if (!lang && codeEl && codeEl.className) {
       const m = String(codeEl.className).match(/language-([a-z0-9_+-]+)/i);
       if (m) lang = m[1].toLowerCase();
     }
     const raw = codeEl ? (codeEl.textContent || '') : (el.textContent || '');
     const body = raw.replace(/\r\n/g, '\n').replace(/\n+$/, '');
-    return '\n```' + lang + '\n' + body + '\n```\n';
+    if (!body.trim()) return '';
+    let fenceLen = 3;
+    const runs = body.match(/`{3,}/g);
+    if (runs) {
+      for (let i = 0; i < runs.length; i++) {
+        if (runs[i].length >= fenceLen) fenceLen = runs[i].length + 1;
+      }
+    }
+    const fence = '`'.repeat(fenceLen);
+    return '\n' + fence + lang + '\n' + body + '\n' + fence + '\n';
   }
 
   function extractTableMarkdown(tableEl) {
@@ -333,9 +342,20 @@
     const tail = plainLast.slice(-16);
     const plainMd = nextText.replace(/\*\*/g, '');
     const searchFrom = Math.max(0, plainLast.length - 48);
-    const tailIdx = tail.length >= 2 ? plainMd.indexOf(tail, searchFrom) : -1;
+    let tailIdx = tail.length >= 2 ? plainMd.indexOf(tail, searchFrom) : -1;
+    let tailLen = tail.length;
+    if (tailIdx === -1) {
+      const lastNl = plainLast.lastIndexOf('\n');
+      if (lastNl !== -1) {
+        const lineTail = plainLast.slice(lastNl + 1).slice(-16);
+        if (lineTail.length >= 4) {
+          tailIdx = plainMd.indexOf(lineTail, Math.max(0, lastNl));
+          tailLen = lineTail.length;
+        }
+      }
+    }
     if (tailIdx !== -1) {
-      let need = plainMd.slice(tailIdx + tail.length).length;
+      let need = plainMd.slice(tailIdx + tailLen).length;
       let cut = nextText.length;
       while (cut > 0 && need > 0) {
         cut--;

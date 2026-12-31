@@ -35,6 +35,7 @@ class TuiMarkdownStreamer:
         self._code_blocks_store = code_blocks_store
         self.in_code = False
         self.code_lang = ""
+        self._code_fence_len = 3
         self._code_lines: List[str] = []
         self._code_hl_lines: List[str] = []
         self._code_block_id: str = ""
@@ -210,6 +211,7 @@ class TuiMarkdownStreamer:
 
         self.in_code = False
         self.code_lang = ""
+        self._code_fence_len = 3
         self._code_lines = []
         self._code_hl_lines = []
         self._code_block_id = ""
@@ -233,11 +235,13 @@ class TuiMarkdownStreamer:
 
     def _emit_line(self, line: str) -> None:
         stripped = line.strip()
-        if stripped.startswith("```"):
-            self._flush_table()
-            if not self.in_code:
+        if not self.in_code:
+            open_m = re.match(r"^(`{3,})(.*)$", stripped)
+            if open_m:
+                self._flush_table()
                 self.in_code = True
-                self.code_lang = stripped[3:].strip()
+                self._code_fence_len = len(open_m.group(1))
+                self.code_lang = open_m.group(2).strip()
                 self._code_lines = []
                 self._code_hl_lines = []
                 self._code_block_id = f"code_{uuid.uuid4().hex[:8]}"
@@ -256,9 +260,12 @@ class TuiMarkdownStreamer:
                     copied=False,
                 )
                 self._prev_blank = False
-            else:
+                return
+        else:
+            close_m = re.match(r"^(`{3,})$", stripped)
+            if close_m and len(close_m.group(1)) >= self._code_fence_len:
                 self._finalize_code_block()
-            return
+                return
 
         if self.in_code:
             self._code_lines.append(line)
@@ -319,9 +326,13 @@ class TuiMarkdownStreamer:
             trailing = self.line_buf
             self.line_buf = ""
             if self.in_code:
-                self._code_lines.append(trailing)
-                self._code_hl_lines.append(self._cli._highlight_code_raw(trailing, self.code_lang))
-                self._finalize_code_block()
+                close_m = re.match(r"^(`{3,})$", trailing.strip())
+                if close_m and len(close_m.group(1)) >= self._code_fence_len:
+                    self._finalize_code_block()
+                else:
+                    self._code_lines.append(trailing)
+                    self._code_hl_lines.append(self._cli._highlight_code_raw(trailing, self.code_lang))
+                    self._finalize_code_block()
             else:
                 self._emit_line(trailing)
         elif self.in_code:
