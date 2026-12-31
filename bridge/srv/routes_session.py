@@ -13,6 +13,7 @@ from typing import Any, Dict
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from bridge.constants import get_lsm_standalone_root
 from bridge.features.callback import run_directed_callback
 
 from .companion_pin import _control_linux_companion_pin, _control_windows_companion_pin
@@ -65,7 +66,7 @@ def register_session_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> N
                     body = pb
         except Exception:
             pass
-        lsm_base = Path(os.environ.get("LSM_STANDALONE_ROOT", r"D:\LSM-Standalone"))
+        lsm_base = get_lsm_standalone_root() or Path(r"D:\LSM-Standalone")
         start_ps1 = lsm_base / "Start-Solo-MCP.ps1"
         if not start_ps1.is_file():
             return JSONResponse({"ok": False, "error": f"未找到 {start_ps1}"}, status_code=404)

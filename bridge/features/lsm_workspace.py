@@ -15,6 +15,8 @@ from typing import Any, List
 from rich.console import Console
 from rich.panel import Panel
 
+from bridge.constants import get_lsm_standalone_root
+
 from .context_inject import _run_git
 
 _SENSITIVE_LINE_RE = re.compile(r"(?:token|secret|pin|bearer|authorization|password)", re.IGNORECASE)
@@ -89,7 +91,7 @@ def handle_lsm_command(
     client: Any = None,
     base_url: str = "",
 ) -> None:
-    lsm_base = Path(os.environ.get("LSM_STANDALONE_ROOT", r"D:\LSM-Standalone"))
+    lsm_base = get_lsm_standalone_root() or Path(r"D:\LSM-Standalone")
     sess_path = lsm_base / "runtime" / "session.json"
     tok_path = lsm_base / "runtime" / "current-bearer.token"
     sec_path = lsm_base / "secrets.json"
@@ -388,7 +390,7 @@ def handle_cd_command(router: Any, arg: str, console: Console) -> None:
     if is_resumed:
         console.print("[#94a3b8]（当前正在续接历史会话，已自动跳过新目录 AGENTS.md 注入以防串项目；如需新项目上下文请先 /clear）[/]")
 
-    lsm_root_dir = Path(os.environ.get("LSM_STANDALONE_ROOT", r"D:\LSM-Standalone"))
+    lsm_root_dir = get_lsm_standalone_root() or Path(r"D:\LSM-Standalone")
     last_ws_file = lsm_root_dir / "last-workspace.json"
     running_lsm_root = ""
     sess_file = lsm_root_dir / "runtime" / "session.json"

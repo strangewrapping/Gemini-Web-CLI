@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
+from bridge.constants import DEFAULT_HARD_WARN_TOKENS
 from bridge.media_store import (
     ALLOWED_MEDIA_MIMES as _ALLOWED_INLINE_MEDIA_MIMES,
     ALLOWED_VIDEO_MIMES as _ALLOWED_INLINE_VIDEO_MIMES,
@@ -38,6 +39,11 @@ _RESERVED_APP_SEGMENTS = frozenset({"settings", "usage", "download"})
 def _srv_attr(name: str, default: Any) -> Any:
     mod = sys.modules.get("bridge.server")
     return getattr(mod, name, default) if mod is not None else default
+
+
+def _srv_path(attr: str, fallback: Path) -> Path:
+    val = _srv_attr(attr, None)
+    return Path(val) if val is not None else fallback
 
 
 def load_or_create_token(secrets_path: Optional[Path] = None) -> str:
@@ -88,7 +94,7 @@ def load_config(config_path: Optional[Path] = None, profiles_dir: Optional[Path]
             "soft_warn_turns": 30,
             "soft_warn_tokens": 120000,
             "hard_warn_turns": 60,
-            "hard_warn_tokens": 250000,
+            "hard_warn_tokens": DEFAULT_HARD_WARN_TOKENS,
             "est_tokens_per_tool_card": 2000,
             "auto_handoff": True,
             "auto_handoff_threshold_pct": 60,

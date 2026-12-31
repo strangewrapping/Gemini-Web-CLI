@@ -8,6 +8,8 @@ import re
 import time
 from typing import Any
 
+from bridge.constants import DEFAULT_HARD_WARN_TOKENS, VALID_PERMISSION_MODES
+
 from .config_helpers import _extract_conv_id
 from .handoff import _build_preview_from_messages, _fetch_conversation_preview, _sync_session_from_extracted
 from .mcp_health import is_mcp_enabled, probe_mcp_web_chip
@@ -64,7 +66,7 @@ async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
     def _compute_ctx_pct() -> int:
         cg_x = state.config.get("context_guard") or {}
         t_card_x = int(cg_x.get("est_tokens_per_tool_card") or 2000)
-        hard_x = max(1, int(cg_x.get("hard_warn_tokens") or 250000))
+        hard_x = max(1, int(cg_x.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS))
         p = min(100, int(round(state.session.total_est_tokens(t_card_x) / hard_x * 100)))
         return 1 if (state.session.turn_count > 0 and p == 0) else p
 
@@ -161,7 +163,7 @@ async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
             await asyncio.sleep(0.35)
 
     desired_perm = str(state.config.get("permission_mode") or "ask").lower()
-    if desired_perm in {"readonly", "ask", "auto"} and c.client_id in state.extensions:
+    if desired_perm in VALID_PERMISSION_MODES and c.client_id in state.extensions:
         try:
             await state.send_ext_request(c, {"type": "SET_PERMISSION_MODE", "mode": desired_perm}, timeout_s=8.0)
         except Exception:

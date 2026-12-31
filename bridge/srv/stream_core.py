@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
+from bridge.constants import DEFAULT_HARD_WARN_TOKENS
 from bridge.gemini_sse import build_gemini_chunk, estimate_tokens, extract_latest_user_turn, parse_slash_directive
 
 from .config_helpers import _extract_conv_id
@@ -221,7 +222,7 @@ async def stream_turn_chunks(
             cg = state.config.get("context_guard") or {}
             policy = state.get_context_guard_policy()
             t_per_card = int(cg.get("est_tokens_per_tool_card") or 2000)
-            hard_tok = int(cg.get("hard_warn_tokens") or 250000)
+            hard_tok = int(cg.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS)
             thr_pct = int(policy["auto_handoff_threshold_pct"])
             ctx_pct_now = (state.session.total_est_tokens(t_per_card) / max(1, hard_tok)) * 100.0
             if not ephemeral_req and policy["auto_handoff"] and state.session.turn_count >= 1 and ctx_pct_now >= thr_pct:
@@ -339,7 +340,7 @@ async def stream_turn_chunks(
                         a_snip = _build_preview_from_messages([{"role": "assistant", "text": final_txt}], limit=1)
                         cg_now = state.config.get("context_guard") or {}
                         t_card_now = int(cg_now.get("est_tokens_per_tool_card") or 2000)
-                        hard_tok_now = max(1, int(cg_now.get("hard_warn_tokens") or 250000))
+                        hard_tok_now = max(1, int(cg_now.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS))
                         pct_now = min(100, int(round(state.session.total_est_tokens(t_card_now) / hard_tok_now * 100)))
                         state.record_last_session(
                             pid_now, conv_url_now, turns=state.session.turn_count,

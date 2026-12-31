@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from bridge.constants import DEFAULT_HARD_WARN_TOKENS
+
 
 def format_status_markdown(state: Any) -> str:
     snap = state.snapshot()
@@ -63,7 +65,7 @@ def context_guard_footer(state: Any) -> str:
     policy = state.get_context_guard_policy()
     t_per_card = int(cg.get("est_tokens_per_tool_card") or 2000)
     est_total = state.session.total_est_tokens(t_per_card)
-    hard_tok = int(cg.get("hard_warn_tokens") or 250000)
+    hard_tok = int(cg.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS)
     ctx_pct = int(round(est_total / max(1, hard_tok) * 100))
     thr_pct = int(policy["auto_handoff_threshold_pct"])
     if est_total >= hard_tok:

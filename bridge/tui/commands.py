@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from bridge.constants import VALID_PERMISSION_MODES
 from bridge.i18n import available_languages, get_language, t
 from bridge.media_store import classify_media_kind
 
@@ -18,7 +19,7 @@ from .media_cards import emit_file_download_card, emit_image_preview_card
 
 def set_permission_mode_sync(sess: Any, mode: str, *, silent: bool = False) -> None:
     m = mode.strip().lower()
-    if m not in {"readonly", "ask", "auto"}:
+    if m not in VALID_PERMISSION_MODES:
         return
     labels = {
         "readonly": ("#38bdf8", "[只读]", "只读分析"),
@@ -239,7 +240,7 @@ def run_local_command_direct(sess: Any, user_in: str, *, use_dedicated_client: b
 
     if low in {"/perm", "/permissions"} or low.startswith(("/perm ", "/permissions ")):
         arg = low.split(" ", 1)[1].strip() if " " in low else ""
-        if arg in {"readonly", "ask", "auto"}:
+        if arg in VALID_PERMISSION_MODES:
             set_permission_mode_sync(sess, arg, silent=False)
         else:
             with sess.state_lock:

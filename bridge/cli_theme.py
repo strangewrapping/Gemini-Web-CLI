@@ -11,6 +11,8 @@ from typing import Dict, Optional
 
 from rich.cells import cell_len, get_character_cell_size
 
+from bridge.constants import get_lsm_standalone_root
+
 _ANSI_STRIP_RE = re.compile(r"\033\[[0-9;]*m|\033\]8;[^\033\x07]*(?:\033\\|\x07)")
 
 _UI_THEME = "dark"
@@ -166,8 +168,11 @@ def format_model_display(raw_model: Optional[str]) -> str:
 
 
 def _read_solo_lsm_badge() -> str:
-    """Read optional D:\\LSM-Standalone\\runtime\\session.json for fixed/ephemeral MCP badge."""
-    sess_path = Path(r"D:\LSM-Standalone\runtime\session.json")
+    """Read optional standalone LSM runtime/session.json for fixed/ephemeral MCP badge."""
+    lsm_root = get_lsm_standalone_root(respect_pytest=True)
+    if lsm_root is None:
+        return ""
+    sess_path = lsm_root / "runtime" / "session.json"
     if not sess_path.exists():
         return ""
     try:

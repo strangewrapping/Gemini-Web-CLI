@@ -21,11 +21,11 @@ from bridge.media_store import (
     MAX_TURN_MEDIA_COUNT,
     MAX_TURN_TOTAL_MEDIA_BYTES,
     MIME_TO_EXT,
+    SUPPORTED_IMAGE_EXTS,
     estimate_base64_decoded_bytes,
     normalize_media_mime,
 )
 
-SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 SUPPORTED_VIDEO_EXTS = {".mp4", ".webm"}
 SUPPORTED_DOC_EXTS = set(EXT_TO_MIME.keys()) - SUPPORTED_IMAGE_EXTS - SUPPORTED_VIDEO_EXTS
 SUPPORTED_MEDIA_EXTS = SUPPORTED_IMAGE_EXTS | SUPPORTED_VIDEO_EXTS | SUPPORTED_DOC_EXTS

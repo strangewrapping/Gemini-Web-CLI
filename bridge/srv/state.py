@@ -16,10 +16,11 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import WebSocket
 
+from bridge.constants import DEFAULT_HARD_WARN_TOKENS
 from bridge.features.updater import APP_VERSION as BRIDGE_VERSION, MIN_EXTENSION_VERSION, is_extension_outdated
 from bridge.media_store import MediaStore
 
-from .config_helpers import load_config, load_or_create_token
+from .config_helpers import _srv_path, load_config, load_or_create_token
 from .session_store import (
     bind_session_conversation as _bind_session_conversation_impl,
     clear_pending_handoff as _clear_pending_handoff_impl,
@@ -32,12 +33,6 @@ from .session_store import (
 )
 
 logger = logging.getLogger("gemini_bridge")
-
-
-def _srv_path(attr: str, fallback: Path) -> Path:
-    mod = sys.modules.get("bridge.server")
-    val = getattr(mod, attr, None) if mod is not None else None
-    return Path(val) if val is not None else fallback
 
 
 @dataclass
@@ -273,7 +268,7 @@ class BridgeState:
         policy = self.get_context_guard_policy()
         t_per_card = int(cg.get("est_tokens_per_tool_card") or 2000)
         est_total = self.session.total_est_tokens(t_per_card)
-        soft_tok, hard_tok = int(cg.get("soft_warn_tokens") or 120000), int(cg.get("hard_warn_tokens") or 250000)
+        soft_tok, hard_tok = int(cg.get("soft_warn_tokens") or 120000), int(cg.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS)
         soft_turns, hard_turns = int(cg.get("soft_warn_turns") or 30), int(cg.get("hard_warn_turns") or 60)
         ctx_pct = min(100, int(round(est_total / max(1, hard_tok) * 100)))
         if self.session.turn_count > 0 and ctx_pct == 0:

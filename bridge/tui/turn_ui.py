@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from bridge.constants import get_lsm_standalone_root
 from bridge.gemini_sse import estimate_tokens
 from bridge.i18n import get_language
 
@@ -184,7 +185,10 @@ def emit_settlement_and_hints(
 
 def start_lsm_status_watcher(sess: Any, stop_ev: threading.Event) -> None:
     """Update bottom status bar (never transcript) when standalone LSM executes calls."""
-    lsm_log = Path(r"D:\LSM-Standalone\logs\lsm.err.log")
+    lsm_root = get_lsm_standalone_root(respect_pytest=True)
+    if lsm_root is None:
+        return
+    lsm_log = lsm_root / "logs" / "lsm.err.log"
     if not lsm_log.is_file():
         return
 

@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from bridge.constants import DEFAULT_HARD_WARN_TOKENS
 from bridge.i18n import t
 
 from .checkpoint import create_checkpoint
@@ -351,7 +352,7 @@ def run_goal_loop(
 
         sess = st.get("session") or {}
         est_tok = int(sess.get("est_total_tokens") or 0)
-        hard_tok = max(1, int(sess.get("hard_warn_tokens") or 250000))
+        hard_tok = max(1, int(sess.get("hard_warn_tokens") or DEFAULT_HARD_WARN_TOKENS))
         ctx_pct = (est_tok / hard_tok) * 100.0
         guard_level = str(sess.get("guard_level") or "ok")
         if state.current_turn > 0 and (guard_level == "hard" or ctx_pct >= state.config.auto_handoff_pct):

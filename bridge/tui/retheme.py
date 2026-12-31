@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.utils import get_cwidth
@@ -75,12 +75,13 @@ _DARK_TO_LIGHT_BG: Dict[str, str] = {
 }
 
 
-def format_think_badge(raw: str) -> str:
+def format_think_badge(raw: str, *, is_en: Optional[bool] = None) -> str:
     s = str(raw or "").strip()
     if not s:
         return ""
     head = s.split("—")[0].strip().lower()
-    if get_language() == "en":
+    use_en = (get_language() == "en") if is_en is None else bool(is_en)
+    if use_en:
         en_map = {
             "low": "Low", "低": "Low",
             "medium": "Med", "med": "Med", "中": "Med",
