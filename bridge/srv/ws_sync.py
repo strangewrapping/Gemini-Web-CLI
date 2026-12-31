@@ -10,6 +10,7 @@ from typing import Any
 
 from .config_helpers import _extract_conv_id
 from .handoff import _build_preview_from_messages, _fetch_conversation_preview, _sync_session_from_extracted
+from .mcp_health import is_mcp_enabled, probe_mcp_web_chip
 from .state import ExtensionConnection
 
 logger = logging.getLogger("gemini_bridge")
@@ -220,6 +221,14 @@ async def initial_post_connect_sync(state: Any, c: ExtensionConnection) -> None:
                     c.active_model = str(m_resp["activeModel"])
                 if m_resp.get("thinkingLevel"):
                     c.thinking_level = str(m_resp["thinkingLevel"])
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+        except Exception:
+            pass
+
+    if is_mcp_enabled(state) and c.client_id in state.extensions and c.editor_ready and not state.turn_lock.locked():
+        try:
+            p_resp = await _run_dom_sync(state, probe_mcp_web_chip(state, c, timeout_s=6.0))
+            if isinstance(p_resp, dict) and p_resp.get("ok") and not p_resp.get("skipped"):
                 await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
         except Exception:
             pass

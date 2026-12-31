@@ -340,8 +340,16 @@ class BridgeState:
                 "lock_owner": self.turn_lock_owner,
             },
             "usage": self.summarize_usage(),
+            "mcp": self._mcp_snapshot_safe(),
             "media_count": len(self.media_store.list_media()),
         }
+
+    def _mcp_snapshot_safe(self) -> Dict[str, Any]:
+        try:
+            from .mcp_health import get_mcp_link_status
+            return get_mcp_link_status(self, probe_http=False)
+        except Exception:
+            return {"configured": False, "enabled": True, "state": "none", "checks": {}}
 
     async def broadcast_companion(self, payload: Dict[str, Any]) -> None:
         if not self.companions:

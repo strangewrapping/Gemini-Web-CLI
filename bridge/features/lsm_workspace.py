@@ -100,8 +100,52 @@ def handle_lsm_command(
     sub = parts[0].lower() if parts else "status"
     sub_arg = parts[1].strip().lower() if len(parts) > 1 else ""
 
+    if sub in {"on", "off"}:
+        want_on = sub == "on"
+        if client is None or not base_url:
+            console.print("[#ef4444]桥接客户端未就绪，无法切换 MCP 总开关。[/]")
+            return
+        try:
+            rcfg = client.post(f"{base_url}/api/config", json={"mcp_prefix": {"enabled": want_on}}, timeout=6.0)
+            if rcfg.status_code != 200:
+                console.print(f"[#ef4444]切换失败 (HTTP {rcfg.status_code})[/]")
+                return
+            if want_on:
+                console.print("[#22c55e]✓ 已开启 MCP 总开关[/] [#94a3b8]· 正在实测本机、隧道与 Gemini 网页 @ 列表...[/]")
+                sub = "check"
+            else:
+                console.print("[#94a3b8]✓ 已关闭 MCP 总开关（普通对话与底栏不再触发 MCP，随时可用 /mcp on 或 /ui 重新打开）。[/]")
+                return
+        except Exception as exc:
+            console.print(f"[#ef4444]切换失败: {exc}[/]")
+            return
+
+    if sub in {"check", "probe"}:
+        if client is None or not base_url:
+            console.print("[#ef4444]桥接客户端未就绪，无法执行 MCP 实测。[/]")
+            return
+        console.print("[#60a5fa]正在实测三段链路（本机 LSM / 公网隧道 / Gemini 网页 @ 列表）...[/]")
+        try:
+            rp = client.post(f"{base_url}/api/mcp/probe", json={"cwd": str(cwd)}, timeout=14.0)
+            if rp.status_code != 200:
+                console.print(f"[#ef4444]实测失败 (HTTP {rp.status_code})[/]")
+                return
+            pdata = rp.json() or {}
+            probe_info = pdata.get("probe") or {}
+            if probe_info.get("skipped"):
+                console.print(f"[#eab308]网页 @ 探测跳过 ({probe_info.get('reason')})，已更新本机与隧道检查结果。[/]")
+            sub = "status"
+        except Exception as exc:
+            console.print(f"[#ef4444]实测异常: {exc}[/]")
+            return
+
     if sub == "mode":
-        valid = {"smart": "智能按需唤醒（热连秒发 / 断连或冷启动自动挂一次）", "manual": "手动（仅 /mcp 挂载）", "first_turn": "仅新会话首轮", "always": "每轮都挂载"}
+        valid = {
+            "smart": "自动按需（未热连/新会话/交接后自动挂一次，热连后免刷屏，断连自动补挂）",
+            "manual": "严格手动（不打 /mcp 绝对不挂；显式打 /mcp 时自动保护本次任务不断连）",
+            "first_turn": "仅新会话首轮",
+            "always": "每轮都挂载",
+        }
         if not sub_arg:
             cur_mode = "unknown"
             if client is not None and base_url:
@@ -227,18 +271,38 @@ def handle_lsm_command(
     live_line = ""
     if client is not None and base_url:
         try:
-            rm = client.get(f"{base_url}/api/mcp/status?force=true", timeout=2.5)
+            rm = client.get(f"{base_url}/api/mcp/status", params={"force": "true", "cwd": str(cwd)}, timeout=3.0)
             if rm.status_code == 200:
                 m = (rm.json() or {}).get("mcp") or {}
+                sw_txt = "[bold #22c55e]已开启[/]" if m.get("enabled", True) else "[bold #94a3b8]已关闭[/]"
+                web_st = str(m.get("web_chip_state") or "unknown")
                 st_map = {
-                    "warm": "[bold #22c55e]● 热连中 (直接说话即可，无需 /mcp)[/]",
-                    "cold": "[bold #eab308]● 待唤醒 (下轮将自动挂载一次 @Local Shell Mcp)[/]",
-                    "auth_expired": "[bold #ef4444]● 鉴权失效 (401 Unauthorized，请到 Gemini 网页重授一次权，PIN 用 /mcp pin 复制)[/]",
-                    "offline": "[bold #ef4444]● 离线 (/healthz 未响应，请执行 /mcp restart)[/]",
+                    "disabled": "[bold #94a3b8]● 已关闭 (/mcp on 开启)[/]",
+                    "warm": "[bold #22c55e]● 可用（已热连，本会话可直接调工具）[/]",
+                    "cold": (
+                        "[bold #38bdf8]● 就绪（三段均已验真，首轮或 /mcp 即挂载）[/]"
+                        if web_st == "present"
+                        else "[bold #eab308]● 未检测（建议运行 /mcp check 实测网页 @ 列表）[/]"
+                    ),
+                    "web_missing": "[bold #ef4444]● 网页缺失（Gemini 网页 @ 列表里未找到 Local Shell Mcp，请到网页重新添加/启用）[/]",
+                    "auth_expired": "[bold #ef4444]● 需重授权（POST /mcp 401，请到网页重授一次权，PIN 用 /mcp pin 复制）[/]",
+                    "offline": "[bold #ef4444]● 离线（本机或公网隧道不可达，请执行 /mcp restart）[/]",
                 }
                 st_txt = st_map.get(str(m.get("state") or ""), str(m.get("state") or "unknown"))
                 idle_txt = f" · 空闲 {m['idle_s']}s" if isinstance(m.get("idle_s"), int) else ""
-                live_line = f"[bold #60a5fa]Link     :[/] {st_txt}{idle_txt}  ([#94a3b8]模式: {m.get('mode', '?')}[/])\n"
+                checks = m.get("checks") or {}
+                def _fmt_chk(k: str) -> str:
+                    c = checks.get(k) or {}
+                    c_st = str(c.get("state") or "unknown")
+                    tag = "[#22c55e]✓[/]" if c.get("ok") else ("[#eab308]○[/]" if c_st in {"unknown", "mismatch"} else "[#ef4444]✗[/]")
+                    return f"{tag} {c.get('detail') or c_st}"
+                live_line = (
+                    f"[bold #60a5fa]Switch   :[/] {sw_txt}  ·  [bold #60a5fa]Mode:[/] {m.get('mode', '?')}\n"
+                    f"[bold #60a5fa]Status   :[/] {st_txt}{idle_txt}\n"
+                    f"[bold #60a5fa]① 本机   :[/] {_fmt_chk('local')}\n"
+                    f"[bold #60a5fa]② 隧道   :[/] {_fmt_chk('tunnel_auth')}\n"
+                    f"[bold #60a5fa]③ 网页 @ :[/] {_fmt_chk('web_chip')}\n"
+                )
         except Exception:
             pass
     console.print(
@@ -248,8 +312,8 @@ def handle_lsm_command(
             f"[bold #60a5fa]Tunnel   :[/] {provider_label}\n"
             f"[bold #60a5fa]MCP URL  :[/] [bold #7dd3fc]{sess.get('mcp_url')}[/]\n"
             f"[bold #60a5fa]Local    :[/] {sess.get('local_url')} (PID {sess.get('lsm_pid')}{tunnel_pid_str})\n"
-            f"[#94a3b8]快捷命令: /mcp mode smart|manual · /mcp status · /mcp url · /mcp pin · /mcp restart · /mcp stop[/]",
-            title="[bold #22c55e]Solo local-shell-mcp 状态[/]",
+            f"[#94a3b8]快捷命令: /mcp on|off · /mcp check (实测网页@) · /mcp mode smart|manual · /mcp restart · /mcp pin[/]",
+            title="[bold #22c55e]Local Shell MCP 实时状态[/]",
             border_style="#334155",
         )
     )

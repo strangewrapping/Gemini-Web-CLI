@@ -95,6 +95,9 @@ def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
             if section in patch and isinstance(patch[section], dict):
                 cur = dict(state.config.get(section) or {})
                 cur.update(patch[section])
+                if section == "mcp_prefix":
+                    if "enabled" in cur:
+                        cur["enabled"] = bool(cur["enabled"])
                 if section == "context_guard":
                     if "auto_handoff_threshold_pct" in cur:
                         try:

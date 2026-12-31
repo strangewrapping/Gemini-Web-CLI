@@ -18,13 +18,91 @@ from bridge.features.callback import run_directed_callback
 from .companion_pin import _control_linux_companion_pin, _control_windows_companion_pin
 from .config_helpers import _RESERVED_APP_SEGMENTS, _extract_conv_id, _format_title_prefix, _sanitize_title_text, persist_config
 from .handoff import perform_handoff, restore_new_chat_preferences
-from .mcp_health import get_mcp_link_status
+from .mcp_health import clear_web_mcp_probe, get_mcp_link_status, probe_mcp_web_chip
 
 
 def register_session_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
     @app.get("/api/mcp/status")
-    async def api_mcp_status(force: bool = False) -> JSONResponse:
-        return JSONResponse({"ok": True, "mcp": get_mcp_link_status(state, probe_http=True, force_probe=force)})
+    async def api_mcp_status(force: bool = False, cwd: str = "") -> JSONResponse:
+        return JSONResponse({"ok": True, "mcp": get_mcp_link_status(state, probe_http=True, force_probe=force, cli_cwd=cwd)})
+
+    @app.post("/api/mcp/probe")
+    async def api_mcp_probe(request: Request) -> JSONResponse:
+        body: Dict[str, Any] = {}
+        try:
+            raw_body = await request.body()
+            if raw_body and raw_body.strip():
+                pb = json.loads(raw_body.decode("utf-8"))
+                if isinstance(pb, dict):
+                    body = pb
+        except Exception:
+            pass
+        cli_cwd = str(body.get("cwd") or "").strip()
+        ext = state.get_active_extension()
+        probe_res: Dict[str, Any]
+        if ext is None:
+            probe_res = {"ok": False, "skipped": True, "reason": "extension_offline"}
+        elif state.turn_lock.locked():
+            probe_res = {"ok": False, "skipped": True, "reason": "busy"}
+        else:
+            probe_res = await probe_mcp_web_chip(state, ext, timeout_s=8.0)
+        mcp_st = get_mcp_link_status(state, probe_http=True, force_probe=True, cli_cwd=cli_cwd)
+        snap = state.snapshot()
+        snap["mcp"] = mcp_st
+        await state.broadcast_companion({"type": "STATE", "state": snap})
+        return JSONResponse({"ok": True, "probe": probe_res, "mcp": mcp_st, "state": snap})
+
+    @app.post("/api/mcp/restart")
+    async def api_mcp_restart(request: Request) -> JSONResponse:
+        from bridge.features.lsm_workspace import _run_ps1_quiet, _safe_error_tail, is_safe_lsm_workspace
+
+        body: Dict[str, Any] = {}
+        try:
+            raw_body = await request.body()
+            if raw_body and raw_body.strip():
+                pb = json.loads(raw_body.decode("utf-8"))
+                if isinstance(pb, dict):
+                    body = pb
+        except Exception:
+            pass
+        lsm_base = Path(os.environ.get("LSM_STANDALONE_ROOT", r"D:\LSM-Standalone"))
+        start_ps1 = lsm_base / "Start-Solo-MCP.ps1"
+        if not start_ps1.is_file():
+            return JSONResponse({"ok": False, "error": f"未找到 {start_ps1}"}, status_code=404)
+        target_str = str(body.get("cwd") or "").strip()
+        if not target_str:
+            last_ws = lsm_base / "last-workspace.json"
+            if last_ws.is_file():
+                try:
+                    target_str = str((json.loads(last_ws.read_text(encoding="utf-8")) or {}).get("workspace_root") or "").strip()
+                except Exception:
+                    target_str = ""
+        if not target_str:
+            target_str = str(Path.cwd())
+        target_path = Path(target_str).expanduser()
+        if not target_path.is_dir():
+            return JSONResponse({"ok": False, "error": f"目录不存在: {target_path}"}, status_code=400)
+        if not is_safe_lsm_workspace(target_path):
+            return JSONResponse({"ok": False, "error": f"目录受安全护栏保护，禁止作为 LSM 可写根: {target_path}"}, status_code=400)
+        try:
+            proc = await asyncio.to_thread(
+                _run_ps1_quiet,
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(start_ps1), "-Root", str(target_path.resolve()), "-Compact"],
+                60,
+            )
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        if proc.returncode != 0:
+            return JSONResponse({"ok": False, "error": _safe_error_tail(proc) or f"Exit code {proc.returncode}"}, status_code=500)
+        clear_web_mcp_probe(state)
+        ext = state.get_active_extension()
+        if ext is not None and not state.turn_lock.locked():
+            await probe_mcp_web_chip(state, ext, timeout_s=6.0)
+        mcp_st = get_mcp_link_status(state, probe_http=True, force_probe=True, cli_cwd=str(target_path.resolve()))
+        snap = state.snapshot()
+        snap["mcp"] = mcp_st
+        await state.broadcast_companion({"type": "STATE", "state": snap})
+        return JSONResponse({"ok": True, "mcp": mcp_st, "state": snap})
 
     @app.post("/api/companion/pin")
     async def api_companion_pin(request: Request) -> JSONResponse:

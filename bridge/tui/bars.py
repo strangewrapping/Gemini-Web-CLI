@@ -290,20 +290,28 @@ def build_status_bar(sess: Any) -> StyleAndTextTuples:
             q_col = pal["err"] if cur_rem <= 15 else (pal["warn"] if cur_rem <= 40 else pal["ok"])
             right.extend([(pal["dim"], " · "), (q_col, f"{cur_rem}% left" if is_en else f"余{cur_rem}%")])
         mcp_st_name = str(mcp_live.get("state") or "").lower()
-        if mcp_st_name in {"warm", "cold", "auth_expired", "offline"}:
+        if mcp_st_name in {"disabled", "warm", "cold", "web_missing", "auth_expired", "offline"}:
             lsm_ws = str(mcp_live.get("workspace_root") or "").strip().rstrip("\\/").lower()
             cli_ws = str(getattr(getattr(sess, "feature_router", None), "cwd", "") or "").strip().rstrip("\\/").lower()
             ws_mismatch = bool(mcp_st_name in {"warm", "cold"} and lsm_ws and cli_ws and lsm_ws != cli_ws)
-            if ws_mismatch:
+            web_chip_st = str(mcp_live.get("web_chip_state") or "unknown").lower()
+            if mcp_st_name == "disabled":
+                m_col, m_lbl = pal["muted"], ("●MCP Off" if is_en else "●MCP已关")
+            elif ws_mismatch:
                 m_col, m_lbl = pal["warn"], ("●MCP Dir≠" if is_en else "●MCP目录错位")
             elif mcp_st_name == "warm":
-                m_col, m_lbl = pal["ok"], ("●MCP Live" if is_en else "●MCP热连")
+                m_col, m_lbl = pal["ok"], ("●MCP Live" if is_en else "●MCP可用")
             elif mcp_st_name == "cold":
-                m_col, m_lbl = pal["warn"], ("●MCP Wake" if is_en else "●MCP待唤醒")
+                if web_chip_st == "present":
+                    m_col, m_lbl = pal["cyan"], ("●MCP Ready" if is_en else "●MCP就绪")
+                else:
+                    m_col, m_lbl = pal["warn"], ("●MCP Check" if is_en else "●MCP未检测")
+            elif mcp_st_name == "web_missing":
+                m_col, m_lbl = pal["err"], ("●MCP Missing" if is_en else "●MCP网页缺失")
             elif mcp_st_name == "auth_expired":
                 m_col, m_lbl = pal["err"], ("●MCP Reauth" if is_en else "●MCP需重授权")
             else:
-                m_col, m_lbl = pal["err"], ("●MCP Off" if is_en else "●MCP离线")
+                m_col, m_lbl = pal["err"], ("●MCP Down" if is_en else "●MCP离线")
             right.extend([(pal["dim"], " · "), (m_col, m_lbl)])
         else:
             lsm_badge = sess.cli_mod._read_solo_lsm_badge()

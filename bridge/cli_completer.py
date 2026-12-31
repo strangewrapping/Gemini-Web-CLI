@@ -55,15 +55,17 @@ _PERM_SUBS: list[Tuple[str, str]] = [
     ("auto", "[自动] 开启 Always Allow 全自动执行"),
 ]
 _MCP_LSM_SUBS: list[Tuple[str, str]] = [
-    ("status", "查看工作区、实时链路状态（热连/待唤醒/离线）与进程"),
-    ("mode smart", "智能按需唤醒：热连秒发，冷启动/重启/闲置后自动挂一次"),
-    ("mode manual", "手动模式：仅输入 /mcp <指令> 时挂载芯片"),
-    ("mode always", "每轮对话都强制挂载 @Local Shell Mcp 芯片"),
+    ("on", "开启 MCP 总开关并立即实测连接"),
+    ("off", "关闭 MCP 总开关（纯聊天，不自动挂载也不触发拦截）"),
+    ("check", "立即实测三段链路（本机 LSM / 公网隧道 / Gemini 网页 @ 列表）"),
+    ("status", "查看 MCP 总开关、三段健康状态与工作区"),
+    ("mode smart", "自动按需：未热连/新会话/交接后自动挂一次，热连后免刷屏"),
+    ("mode manual", "严格手动：不打 /mcp 绝不挂，显式打 /mcp 时保护不断连"),
     ("url", "复制 MCP Server 地址到剪贴板"),
     ("pin", "复制 OAuth Admin PIN（零明文回显）"),
     ("token", "复制当前会话 Bearer Token（零明文回显）"),
     ("start", "启动单机 local-shell-mcp 与隧道"),
-    ("restart", "重启单机 local-shell-mcp 与隧道"),
+    ("restart", "重启单机 local-shell-mcp 并对齐当前工作区"),
     ("stop", "停止单机 local-shell-mcp 并关闭隧道"),
 ]
 _COMPACT_SUBS: list[Tuple[str, str]] = [

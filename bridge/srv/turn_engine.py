@@ -14,7 +14,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from bridge.gemini_sse import estimate_tokens
 
 from .config_helpers import _extract_conv_id
-from .mcp_health import count_lsm_tool_calls, should_auto_attach_mcp
+from .mcp_health import count_lsm_tool_calls, is_mcp_enabled, record_web_mcp_probe, should_auto_attach_mcp
 from .state import ExtensionConnection
 
 logger = logging.getLogger("gemini_bridge")
@@ -23,6 +23,8 @@ _USAGE_SYNC_INFLIGHT = False
 
 def _resolve_prefix_decision(state: Any, override: Optional[bool]) -> tuple[bool, str]:
     """Return (apply_prefix, auto_wake_reason). auto_wake_reason is non-empty only when smart mode auto-attaches."""
+    if not is_mcp_enabled(state):
+        return False, ""
     if override is not None:
         return override, ""
     mode = str(state.resolve_prefix_settings().get("mode") or "smart").lower()
@@ -117,6 +119,7 @@ async def execute_web_turn(
             "app_name": mcp.get("app_name", "Local Shell Mcp"),
             "chip_query": mcp.get("chip_query", "Local"),
             "trigger_chip": bool(mcp.get("trigger_chip", True)),
+            "strict_chip": bool(mcp.get("strict_chip", True)),
             "fallback_plain_prefix": mcp.get("fallback_plain_prefix", "@Local Shell Mcp "),
             "extra_prefix": mcp.get("extra_prefix", ""),
             "extra_prefix_scope": mcp.get("extra_prefix_scope", "first_turn"),
@@ -186,7 +189,14 @@ async def execute_web_turn(
                     awaiting_approval = False
                 yield {"kind": "tool_event", "event": ev}
             elif ev_type == "TURN_STAGE":
-                if ev.get("stage") == "chip_fallback":
+                stg = str(ev.get("stage") or "")
+                if stg == "chip_bound":
+                    record_web_mcp_probe(state, available=True, detail=str(ev.get("detail") or ""))
+                elif stg == "chip_missing":
+                    opts = ev.get("visibleOptions") if isinstance(ev.get("visibleOptions"), list) else []
+                    record_web_mcp_probe(state, available=False, detail=str(ev.get("detail") or ""), options=opts)
+                    await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                elif stg == "chip_fallback":
                     logger.warning("Turn %s chip fallback: %s", turn_id, ev.get("detail"))
                     yield {"kind": "bridge_notice", "event": ev}
             elif ev_type == "THOUGHT_DELTA":
@@ -250,6 +260,9 @@ async def execute_web_turn(
             elif ev_type == "TURN_ERROR":
                 code = ev.get("code") or "turn_error"
                 err_msg = ev.get("error") or "Unknown Gemini Web error"
+                if code == "mcp_web_missing":
+                    record_web_mcp_probe(state, available=False, detail=str(err_msg))
+                    await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
                 state.session.last_failed_prompt = prompt_text
                 state.session.last_error = f"[{code}] {err_msg}"
                 yield {"kind": "error", "code": code, "error": err_msg, "dispatch_phase": str(ev.get("dispatchPhase") or "")}
