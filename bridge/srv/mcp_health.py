@@ -6,6 +6,7 @@ import ctypes
 import json
 import os
 import re
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -61,6 +62,7 @@ def _tracker(state: Any) -> Dict[str, Any]:
             "last_disconnect_ts": 0.0,
             "last_disconnect_reason": "",
             "auth_failed_ts": 0.0,
+            "last_mcp_2xx_ts": 0.0,
             "health_cache_ts": 0.0,
             "health_cache_url": "",
             "health_cache_ok": False,
@@ -141,6 +143,18 @@ def _probe_healthz(local_url: str, tr: Dict[str, Any], *, force: bool = False) -
     return ok
 
 
+def _public_ssl_context() -> ssl.SSLContext:
+    """Build strict TLS context preferring certifi's updated CA bundle (avoids stale OS cross-sign paths)."""
+    try:
+        import certifi
+        cafile = certifi.where()
+        if cafile:
+            return ssl.create_default_context(cafile=cafile)
+    except Exception:
+        pass
+    return ssl.create_default_context()
+
+
 def _probe_public_tunnel(mcp_url: str, tr: Dict[str, Any], *, force: bool = False) -> Optional[bool]:
     """Check whether the public https tunnel endpoint is reachable (<500) without touching /mcp auth."""
     raw = str(mcp_url or "").strip()
@@ -156,15 +170,23 @@ def _probe_public_tunnel(mcp_url: str, tr: Dict[str, Any], *, force: bool = Fals
     now = time.monotonic()
     if not force and tr.get("tunnel_cache_url") == probe_url and (now - float(tr.get("tunnel_cache_ts") or 0.0)) < _TUNNEL_CACHE_TTL_S:
         return tr.get("tunnel_cache_ok")
+    ctx = _public_ssl_context()
+    req = urllib.request.Request(probe_url, method="GET", headers={"User-Agent": "GeminiWebBridge-Health/1.0"})
     ok = False
-    try:
-        req = urllib.request.Request(probe_url, method="GET", headers={"User-Agent": "GeminiWebBridge-Health/1.0"})
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
-            ok = int(getattr(resp, "status", 200)) < 500
-    except urllib.error.HTTPError as he:
-        ok = int(getattr(he, "code", 500)) < 500
-    except Exception:
-        ok = False
+    openers = (
+        (urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx)), 1.5),
+        (urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx)), 2.0),
+    )
+    for opener, t_out in openers:
+        try:
+            with opener.open(req, timeout=t_out) as resp:
+                ok = int(getattr(resp, "status", 200)) < 500
+            break
+        except urllib.error.HTTPError as he:
+            ok = int(getattr(he, "code", 500)) < 500
+            break
+        except Exception:
+            ok = False
     tr["tunnel_cache_ts"] = now
     tr["tunnel_cache_url"] = probe_url
     tr["tunnel_cache_ok"] = ok
@@ -236,6 +258,8 @@ def _refresh_from_lsm_access_log(root: Path, tr: Dict[str, Any]) -> None:
         tr["auth_failed_ts"] = max(float(tr.get("auth_failed_ts") or 0.0), time.monotonic() - age)
     elif 200 <= last_code < 300:
         tr["auth_failed_ts"] = 0.0
+        age = max(0.0, time.time() - st.st_mtime)
+        tr["last_mcp_2xx_ts"] = max(float(tr.get("last_mcp_2xx_ts") or 0.0), time.monotonic() - age)
 
 
 def record_web_mcp_probe(
@@ -464,12 +488,15 @@ def get_mcp_link_status(
     last_warm = float(tr.get("last_warm_ts") or 0.0)
     last_disc = float(tr.get("last_disconnect_ts") or 0.0)
     auth_fail = float(tr.get("auth_failed_ts") or 0.0)
+    last_2xx = float(tr.get("last_mcp_2xx_ts") or 0.0)
     warm_pid = int(tr.get("warm_pid") or 0)
     auth_expired = bool(auth_fail > max(last_warm, 0.0))
+    recent_tunnel_2xx = bool(local_ok and last_2xx > 0.0 and (time.monotonic() - last_2xx) <= 90.0)
+    tunnel_effective_ok = True if (tunnel_ok is False and not force_probe and recent_tunnel_2xx) else tunnel_ok
 
     if not local_ok:
         base_out["checks"]["tunnel_auth"] = {"ok": False, "state": "offline", "detail": "本机服务离线"}
-    elif tunnel_ok is False:
+    elif tunnel_effective_ok is False:
         base_out["checks"]["tunnel_auth"] = {"ok": False, "state": "offline", "detail": "公网隧道不可达"}
     elif auth_expired:
         base_out["checks"]["tunnel_auth"] = {"ok": False, "state": "auth_expired", "detail": "POST /mcp 返回 401，需在网页重新授权"}
@@ -486,7 +513,7 @@ def get_mcp_link_status(
     if not healthz_ok:
         base_out.update({"state": "offline", "reason": "healthz_failed"})
         return base_out
-    if tunnel_ok is False:
+    if tunnel_effective_ok is False:
         base_out.update({"state": "offline", "reason": "tunnel_unreachable"})
         return base_out
     if auth_expired:

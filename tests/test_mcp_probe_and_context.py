@@ -176,3 +176,68 @@ def test_mcp_master_switch_strict_manual_web_probe_and_crawler_401_guard(tmp_pat
     calls.clear()
     asyncio.run(_run_text("/mcp 帮我看目录"))
     assert calls == [True, True], "explicit /mcp turn in manual mode MUST retry once so the task does not disconnect"
+
+
+def test_public_tunnel_probe_uses_strict_certifi_direct_fallback_and_2xx_guard(tmp_path, monkeypatch):
+    import ssl
+    import urllib.request
+
+    # 1) _public_ssl_context keeps strict certificate verification enabled
+    ctx = mcp_health._public_ssl_context()
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True
+
+    # 2) _probe_public_tunnel tries direct first, then falls back to proxy opener on error
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    attempts = []
+
+    class _FakeResp:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    class _FakeOpener:
+        def __init__(self, idx): self._idx = idx
+        def open(self, req, timeout=0):
+            attempts.append((self._idx, req.full_url, timeout))
+            if self._idx == 0:
+                raise OSError("direct blocked")
+            return _FakeResp()
+
+    built = []
+    def _fake_build_opener(*handlers):
+        idx = len(built)
+        built.append([type(h).__name__ for h in handlers])
+        return _FakeOpener(idx)
+
+    monkeypatch.setattr(urllib.request, "build_opener", _fake_build_opener)
+    tr = {"tunnel_cache_ts": 0.0, "tunnel_cache_url": "", "tunnel_cache_ok": None}
+    assert mcp_health._probe_public_tunnel("https://demo.ts.net/mcp", tr, force=True) is True
+    assert len(attempts) == 2
+    assert "ProxyHandler" in built[0] and "HTTPSHandler" in built[0]
+    assert "ProxyHandler" not in built[1] and "HTTPSHandler" in built[1]
+    assert attempts[0][1] == "https://demo.ts.net/healthz"
+
+    # 3) Recent real POST /mcp 200 overrides transient passive tunnel_ok=False, while force_probe=True respects failure
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    cur_pid = os.getpid()
+    _write_session(tmp_path, pid=cur_pid)
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    (logs_dir / "lsm.out.log").write_text('INFO: 209.85.238.193:0 - "POST /mcp HTTP/1.1" 200 OK\n', encoding="utf-8")
+    monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
+    monkeypatch.setattr(mcp_health, "_probe_public_tunnel", lambda _url, _tr, force=False: False)
+
+    server.state._mcp_tracker = None
+    monkeypatch.setattr(
+        server.state,
+        "config",
+        {"profiles": {"active": "default", "items": {"default": {}}}, "mcp_prefix": {"enabled": True, "mode": "smart"}},
+    )
+    st_passive = mcp_health.get_mcp_link_status(server.state, probe_http=True, force_probe=False)
+    assert st_passive["state"] != "offline", "recent POST /mcp 200 must prevent false tunnel_unreachable on passive poll"
+    assert st_passive["checks"]["tunnel_auth"]["ok"] is True
+
+    st_forced = mcp_health.get_mcp_link_status(server.state, probe_http=True, force_probe=True)
+    assert st_forced["state"] == "offline" and st_forced["reason"] == "tunnel_unreachable"
