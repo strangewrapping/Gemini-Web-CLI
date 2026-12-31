@@ -104,6 +104,12 @@
       const beforeRespCount = existingResponses.length;
       const lastBeforeResp = beforeRespCount ? existingResponses[beforeRespCount - 1] : null;
       const existingUserTurns = D.countExistingUserTurns();
+      const preExistingToolCards = new WeakSet();
+      if (typeof document !== 'undefined' && document.querySelectorAll) {
+        for (const oldCard of document.querySelectorAll('remy-confirmation-card-v2, tool-call-card')) {
+          preExistingToolCards.add(oldCard);
+        }
+      }
 
       const isFreshLanding = /^\/(?:u\/\d+\/)?app\/?$/.test((location && location.pathname) || '');
       if (isFreshLanding && existingUserTurns === 0 && payload.preferredMode && payload.preferredMode !== 'keep') {
@@ -186,7 +192,9 @@
       const turnHasVideo = images.some(function (im) { return String((im && im.mimeType) || '').toLowerCase().startsWith('video/'); });
       const preSubmitConvId = D.extractConversationIdFromUrl((typeof location !== 'undefined' && location.href) || '');
       const hadNonEmptyPrompt = !!String(text || '').trim();
-      const submitAckTimeoutMs = Math.max(2000, Number(payload.submitAckTimeoutMs) || 12000);
+      const hadSpinnerBefore = !!(D.hasActiveToolOrThinkingSpinner && D.hasActiveToolOrThinkingSpinner(document));
+      const isHeavySubmit = String(text || '').length > 3000 || !!(prefixConfig && prefixConfig.apply) || images.length > 0;
+      const submitAckTimeoutMs = Math.max(2000, Number(payload.submitAckTimeoutMs) || (isHeavySubmit ? 25000 : 12000));
       let sent = false;
       const sendDeadline = Date.now() + (turnHasVideo ? 35000 : 5000);
       while (Date.now() < sendDeadline) {
@@ -209,6 +217,9 @@
 
       const isSubmitAccepted = function (clearPolls) {
         if (D.isStopButtonVisible() || D.getResponseContainers().length > beforeRespCount || D.countExistingUserTurns() > existingUserTurns) {
+          return true;
+        }
+        if (!hadSpinnerBefore && D.hasActiveToolOrThinkingSpinner && D.hasActiveToolOrThinkingSpinner(document)) {
           return true;
         }
         const curConvId = D.extractConversationIdFromUrl((typeof location !== 'undefined' && location.href) || '');
@@ -271,6 +282,7 @@
         beforeRespCount: beforeRespCount,
         lastBeforeResp: lastBeforeResp,
         existingUserTurns: existingUserTurns,
+        preExistingToolCards: preExistingToolCards,
         settleMs: settleMs,
         timeoutMs: timeoutMs,
         rollbackFailFastMs: rollbackFailFastMs

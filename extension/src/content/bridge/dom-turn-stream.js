@@ -31,7 +31,7 @@
     let seenActivity = false;
     let lastStage = 'sending';
     let lastStageDetail = '';
-    const seenToolCards = new WeakSet();
+    const seenToolCards = (ctx.preExistingToolCards instanceof WeakSet) ? ctx.preExistingToolCards : new WeakSet();
     const reportedCards = new Map();
     const expandedThoughtBtns = new WeakSet();
     const clickedConfirmCounts = new WeakMap();
@@ -91,7 +91,11 @@
           const c = (rawCard.matches && rawCard.matches('button'))
             ? (rawCard.closest('remy-confirmation-card-v2, tool-call-card') || rawCard)
             : rawCard;
-          if (!seenToolCards.has(c) && (!targetResp || targetResp.contains(c) || D.isVisible(c))) {
+          if (seenToolCards.has(c)) continue;
+          const inCurrentResp = !!(targetResp && targetResp.contains(c));
+          const ownerResp = c.closest ? c.closest('model-response, [data-model-response-turn-id]') : null;
+          const isStaleHistoryCard = !!(ownerResp && (!targetResp || ownerResp !== targetResp));
+          if (!isStaleHistoryCard && (inCurrentResp || (!ownerResp && D.isVisible(c)))) {
             seenToolCards.add(c);
             toolCardCount++;
           }
