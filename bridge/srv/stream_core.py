@@ -19,6 +19,7 @@ from .mcp_health import (
     get_mcp_link_status,
     is_mcp_auth_error_reply,
     is_mcp_disconnect_reply,
+    is_mcp_enabled,
     mark_mcp_auth_expired,
     mark_mcp_cold_for_new_chat,
     mark_mcp_disconnected,
@@ -32,8 +33,15 @@ from .ws_sync import wait_dom_sync_idle
 logger = logging.getLogger("gemini_bridge")
 
 
-def _resolve_post_handoff_prefix(state: Any, cur_apply: bool, cur_reason: str) -> tuple[bool, str]:
-    """Re-evaluate MCP prefix on a fresh handed-off chat and carry over prior MCP mount."""
+def _resolve_post_handoff_prefix(state: Any, cur_apply: bool, cur_reason: str, *, explicit_mcp: bool = False) -> tuple[bool, str]:
+    """Re-evaluate MCP prefix on a fresh handed-off chat; strict manual mode never silently mounts."""
+    if not is_mcp_enabled(state):
+        return False, ""
+    if explicit_mcp:
+        return True, cur_reason
+    mode = str((state.resolve_prefix_settings() or {}).get("mode") or "smart").strip().lower()
+    if mode == "manual":
+        return False, ""
     apply_p, reason = _resolve_prefix_decision(state, None)
     if apply_p:
         return True, reason or cur_reason
@@ -41,7 +49,7 @@ def _resolve_post_handoff_prefix(state: Any, cur_apply: bool, cur_reason: str) -
     prev_had = bool((state.session.last_handoff_meta or {}).get("prev_had_mcp"))
     if prev_had and perm != "readonly":
         st = get_mcp_link_status(state, probe_http=False).get("state")
-        if st not in {"offline", "auth_expired"}:
+        if st not in {"offline", "auth_expired", "web_missing", "disabled"}:
             return True, "handoff_reattach"
     return cur_apply, cur_reason
 
@@ -240,16 +248,27 @@ async def stream_turn_chunks(
                 state.clear_pending_handoff()
                 prompt_to_send = f"[Session Handoff Brief]\n{brief}\n\n[User Request]\n{prompt_to_send}"
                 if directive.command not in {"raw", "web"}:
-                    apply_prefix, auto_wake_reason = _resolve_post_handoff_prefix(state, apply_prefix, auto_wake_reason)
+                    apply_prefix, auto_wake_reason = _resolve_post_handoff_prefix(
+                        state, apply_prefix, auto_wake_reason, explicit_mcp=(directive.command == "mcp")
+                    )
 
         await wait_dom_sync_idle(state, timeout_s=3.5)
         if auto_wake_reason:
             yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auto_wake", "detail": auto_wake_reason}}
         usage_meta = {"promptTokenCount": estimate_tokens(prompt_to_send), "candidatesTokenCount": 0, "totalTokenCount": estimate_tokens(prompt_to_send)}
-        allow_auto_retry = (
-            directive.command not in {"raw", "web"}
-            and str((state.config or {}).get("permission_mode") or "ask").lower() != "readonly"
-            and bool((state.resolve_prefix_settings() or {}).get("auto_retry_on_disconnect", True))
+        mcp_cfg_now = state.resolve_prefix_settings() or {}
+        mcp_mode_now = str(mcp_cfg_now.get("mode") or "smart").strip().lower()
+        mcp_on_now = is_mcp_enabled(state)
+        perm_now = str((state.config or {}).get("permission_mode") or "ask").lower()
+        retry_cfg_ok = bool(mcp_cfg_now.get("auto_retry_on_disconnect", True))
+        # Strict manual mode: NEVER silently retry/mount MCP on non-/mcp turns,
+        # but DO protect an explicit `/mcp <prompt>` turn from mid-turn disconnect!
+        allow_auto_retry = bool(
+            mcp_on_now
+            and retry_cfg_ok
+            and directive.command not in {"raw", "web"}
+            and perm_now != "readonly"
+            and (directive.command == "mcp" if mcp_mode_now == "manual" else True)
         )
         cur_apply_prefix = apply_prefix
         for attempt in range(2):
@@ -285,7 +304,7 @@ async def stream_turn_chunks(
                             yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auth_expired", "detail": "oauth_401"}}
                         else:
                             mark_mcp_disconnected(state, reason="reply_disconnected")
-                            if attempt == 0 and allow_auto_retry and mcp_now.get("state") not in {"offline", "auth_expired"}:
+                            if attempt == 0 and allow_auto_retry and mcp_now.get("state") not in {"offline", "auth_expired", "web_missing", "disabled"}:
                                 yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auto_retry", "detail": "reply_disconnected"}}
                                 await asyncio.sleep(0.6)
                                 cur_apply_prefix = True

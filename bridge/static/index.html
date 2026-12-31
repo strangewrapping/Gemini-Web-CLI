@@ -243,12 +243,12 @@
       </div>
     </section>
 
-    <!-- Card 4: Collapsible MCP Prefix Controls -->
+    <!-- Card 4: Live MCP Connection Health, Master Switch & Mode -->
     <section class="card card-collapsible" id="mcpCard">
       <button type="button" class="collapse-trigger" id="mcpToggleHeader" aria-expanded="false">
         <div class="collapse-left">
-          <span class="section-title" data-i18n="secMcp">MCP 自动前缀</span>
-          <span class="mode-badge" id="mcpModeSummary">始终附加</span>
+          <span class="section-title" data-i18n="secMcp">MCP 连接与开关</span>
+          <span class="status-pill" id="mcpModeSummary">未检测</span>
         </div>
         <div class="collapse-right">
           <span class="small-meta" id="saveHint" data-i18n="hintAutoSave">自动保存</span>
@@ -257,31 +257,63 @@
       </button>
 
       <div class="collapse-body" id="mcpBody">
-        <div class="segmented segmented-pill" id="modeSegmented">
-          <button type="button" data-mode="always" class="seg-btn active" data-i18n="modeAlways">始终附加</button>
-          <button type="button" data-mode="first_turn" class="seg-btn" data-i18n="modeFirstTurn">仅首轮</button>
-          <button type="button" data-mode="manual" class="seg-btn" data-i18n="modeManual">手动 (/mcp)</button>
-        </div>
-
-        <div class="row mt-10">
-          <input id="cfgAppName" class="input flex-1" data-i18n-placeholder="phAppName" placeholder="已绑定应用名（如 Local Shell Mcp）" />
-          <input id="cfgChipQuery" class="input input-xs" data-i18n-placeholder="phChipQuery" placeholder="气泡词" />
-        </div>
-
-        <div class="meta-bar mt-10">
-          <label class="switch-label">
+        <div class="mcp-master-row">
+          <label class="switch-label" data-i18n-title="tipMcpMaster" title="总开关：关闭后绝不自动挂载 MCP，也不触发 MCP 拦停">
             <span class="switch">
-              <input type="checkbox" id="cfgTriggerChip" />
+              <input type="checkbox" id="cfgMcpEnabled" checked />
               <span class="switch-track"></span>
             </span>
-            <span data-i18n="chkTriggerChip">触发真实 @Chip 弹窗</span>
+            <span class="mcp-master-lbl" data-i18n="chkMcpEnabled">开启 MCP 工具</span>
           </label>
+          <span class="small-meta" id="mcpCheckedAt"></span>
         </div>
 
+        <div class="mcp-checks-box" id="mcpChecksBox">
+          <div class="mcp-check-row">
+            <span class="mcp-dot" id="mcpDotLocal"></span>
+            <span class="mcp-check-k" data-i18n="mcpChkLocal">本机服务</span>
+            <span class="mcp-check-v" id="mcpTxtLocal">—</span>
+          </div>
+          <div class="mcp-check-row">
+            <span class="mcp-dot" id="mcpDotTunnel"></span>
+            <span class="mcp-check-k" data-i18n="mcpChkTunnel">隧道鉴权</span>
+            <span class="mcp-check-v" id="mcpTxtTunnel">—</span>
+          </div>
+          <div class="mcp-check-row">
+            <span class="mcp-dot" id="mcpDotWeb"></span>
+            <span class="mcp-check-k" data-i18n="mcpChkWeb">网页 @</span>
+            <span class="mcp-check-v" id="mcpTxtWeb">—</span>
+          </div>
+        </div>
+
+        <div class="action-row mt-10">
+          <button type="button" id="btnProbeMcp" class="btn btn-primary btn-sm flex-1" data-i18n="btnProbeMcp">立即实测 (@检测)</button>
+          <button type="button" id="btnRestartMcp" class="btn btn-secondary btn-sm flex-1" data-i18n="btnRestartMcp">重启对齐目录</button>
+        </div>
+
+        <div class="segmented segmented-2 mt-10" id="modeSegmented">
+          <button type="button" data-mode="smart" class="seg-btn active" data-i18n="modeSmart">自动按需</button>
+          <button type="button" data-mode="manual" class="seg-btn" data-i18n="modeManual">严格手动 (/mcp)</button>
+        </div>
+        <div class="mcp-mode-hint" id="mcpModeHint"></div>
+
         <details class="adv-details mt-10">
-          <summary class="adv-summary" data-i18n="lblExtraPrefixAdv">高级：额外自定义前缀（可选）</summary>
+          <summary class="adv-summary" data-i18n="lblMcpAdvanced">高级配置：应用名 / 气泡词 / 额外前缀</summary>
           <div class="adv-body">
-            <div class="select-wrap select-compact">
+            <div class="row">
+              <input id="cfgAppName" class="input flex-1" data-i18n-placeholder="phAppName" placeholder="已绑定应用名（如 Local Shell Mcp）" />
+              <input id="cfgChipQuery" class="input input-xs" data-i18n-placeholder="phChipQuery" placeholder="气泡词" />
+            </div>
+            <div class="meta-bar mt-10">
+              <label class="switch-label">
+                <span class="switch">
+                  <input type="checkbox" id="cfgTriggerChip" />
+                  <span class="switch-track"></span>
+                </span>
+                <span data-i18n="chkTriggerChip">触发真实 @Chip 弹窗</span>
+              </label>
+            </div>
+            <div class="select-wrap select-compact mt-10">
               <select id="cfgExtraScope" class="input select">
                 <option value="first_turn" data-i18n="optExtraFirst">仅新对话首轮附带</option>
                 <option value="always" data-i18n="optExtraAlways">每轮都附带</option>

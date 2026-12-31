@@ -172,7 +172,7 @@ class FeatureRouter:
 
         if cmd == "/mcp":
             sub_tok = (arg.split(" ", 1)[0].lower() if arg else "")
-            if not arg or sub_tok in {"status", "mode", "url", "token", "pin", "start", "restart", "stop"}:
+            if not arg or sub_tok in {"on", "off", "check", "probe", "status", "mode", "url", "token", "pin", "start", "restart", "stop"}:
                 self._handle_lsm(arg or "status", console, client=client, base_url=base_url)
                 return True, None
             return False, None

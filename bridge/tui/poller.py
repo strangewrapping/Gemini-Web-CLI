@@ -152,7 +152,8 @@ def start_background_threads(sess: Any, stop_ev: threading.Event) -> None:
             st = sess.cli_mod.fetch_state(sess.client, sess.base_url)
             mcp_st: dict = {}
             try:
-                rm = sess.client.get(f"{sess.base_url}/api/mcp/status", timeout=1.0)
+                cli_cwd_now = str(getattr(getattr(sess, "feature_router", None), "cwd", "") or "")
+                rm = sess.client.get(f"{sess.base_url}/api/mcp/status", params={"cwd": cli_cwd_now}, timeout=1.0)
                 if rm.status_code == 200:
                     mcp_st = (rm.json() or {}).get("mcp") or {}
             except Exception:
@@ -209,7 +210,7 @@ def start_background_threads(sess: Any, stop_ev: threading.Event) -> None:
                     int(sess_st.get("turn_count") or 0),
                     int(sess_st.get("context_pct") or 0),
                     off.get("currentPct"),
-                    (mcp_st.get("state"), mcp_st.get("pid"), mcp_st.get("mode")) if mcp_st else sess.cli_mod._read_solo_lsm_badge(),
+                    (mcp_st.get("state"), mcp_st.get("enabled"), mcp_st.get("web_chip_state"), mcp_st.get("pid"), mcp_st.get("mode")) if mcp_st else sess.cli_mod._read_solo_lsm_badge(),
                 )
             else:
                 sig = None

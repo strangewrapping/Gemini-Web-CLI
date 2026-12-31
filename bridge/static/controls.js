@@ -10,10 +10,10 @@
       $('saveHint').textContent = tr('hintSaving');
       configDebounce = setTimeout(async () => {
         const activeSeg = document.querySelector('#modeSegmented .seg-btn.active');
-        const mode = activeSeg ? activeSeg.dataset.mode : 'always';
+        const mode = activeSeg ? activeSeg.dataset.mode : 'smart';
+        const enabled = $('cfgMcpEnabled') ? $('cfgMcpEnabled').checked : true;
         const appName = $('cfgAppName').value.trim() || 'Local Shell Mcp';
         const chipQuery = $('cfgChipQuery').value.trim() || 'Local';
-        $('mcpModeSummary').textContent = modeLabel(mode);
         try {
           const updated = await api('/api/config', {
             method: 'POST',
@@ -21,7 +21,7 @@
             body: JSON.stringify({
               ui: { language: getState().lang },
               mcp_prefix: {
-                mode, app_name: appName, chip_query: chipQuery,
+                enabled, mode, app_name: appName, chip_query: chipQuery,
                 trigger_chip: $('cfgTriggerChip').checked,
                 fallback_plain_prefix: '@' + appName + ' ',
                 extra_prefix: $('cfgExtraPrefix').value,
@@ -243,7 +243,48 @@
     });
 
     ['cfgAppName', 'cfgChipQuery', 'cfgExtraPrefix'].forEach((id) => $(id).addEventListener('input', scheduleSaveConfig));
-    ['cfgTriggerChip', 'cfgExtraScope', 'cfgAutoOpenMedia', 'cfgAutoHandoff', 'cfgArchiveOld', 'cfgDeleteOld', 'cfgAutoResume'].forEach((id) => $(id).addEventListener('change', scheduleSaveConfig));
+    ['cfgMcpEnabled', 'cfgTriggerChip', 'cfgExtraScope', 'cfgAutoOpenMedia', 'cfgAutoHandoff', 'cfgArchiveOld', 'cfgDeleteOld', 'cfgAutoResume'].forEach((id) => {
+      if ($(id)) $(id).addEventListener('change', scheduleSaveConfig);
+    });
+
+    const btnProbeMcp = $('btnProbeMcp');
+    if (btnProbeMcp) {
+      btnProbeMcp.onclick = async () => {
+        btnProbeMcp.disabled = true;
+        btnProbeMcp.textContent = tr('btnProbingMcp');
+        try {
+          const res = await api('/api/mcp/probe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+          if (res.state) renderState(res.state);
+          const p = res.probe || {};
+          if (p.skipped) showToast(tr('toastMcpProbeSkipped'), true);
+          else if (p.available) showToast(tr('toastMcpProbeOk'));
+          else showToast(tr('toastMcpProbeMissing'), true);
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          btnProbeMcp.disabled = false;
+          btnProbeMcp.textContent = tr('btnProbeMcp');
+        }
+      };
+    }
+
+    const btnRestartMcp = $('btnRestartMcp');
+    if (btnRestartMcp) {
+      btnRestartMcp.onclick = async () => {
+        btnRestartMcp.disabled = true;
+        btnRestartMcp.textContent = tr('btnRestartingMcp');
+        try {
+          const res = await api('/api/mcp/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+          if (res.state) renderState(res.state);
+          showToast(tr('toastMcpRestarted'));
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          btnRestartMcp.disabled = false;
+          btnRestartMcp.textContent = tr('btnRestartMcp');
+        }
+      };
+    }
     $('cfgHandoffThreshold').addEventListener('input', () => {
       const v = $('cfgHandoffThreshold').value;
       $('valHandoffThreshold').textContent = v + '%';

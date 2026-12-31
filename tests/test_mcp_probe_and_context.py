@@ -1,0 +1,178 @@
+"""Tests for MCP master switch, strict manual mode, web @-probe, crawler 401 guard, and Task context accounting."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from bridge import server
+from bridge.srv import mcp_health
+
+
+def _write_session(lsm_root, *, pid: int, port: int = 55123, provider: str = "tailscale", workspace_root: str = ""):
+    rt = lsm_root / "runtime"
+    rt.mkdir(parents=True, exist_ok=True)
+    (rt / "session.json").write_text(
+        json.dumps(
+            {
+                "lsm_pid": pid,
+                "local_url": f"http://127.0.0.1:{port}",
+                "mcp_url": "https://example.ts.net/mcp",
+                "tunnel_provider": provider,
+                "workspace_root": workspace_root or str(lsm_root),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_task_mode_context_accounts_for_lsm_tool_calls_and_thought_steps(tmp_path, monkeypatch):
+    from bridge.srv.turn_engine import execute_web_turn
+
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    err_log = logs_dir / "lsm.err.log"
+    err_log.write_text("INFO: Processing request of type CallToolRequest\n" * 4, encoding="utf-8")
+
+    ext = server.ExtensionConnection(
+        ws=SimpleNamespace(send_text=AsyncMock()),
+        client_id="ext_task_ctx",
+        profile_id="default",
+        url="https://gemini.google.com/app/conv_task_ctx",
+        active_model="Neon",
+        chat_mode="Task",
+        editor_ready=True,
+    )
+    monkeypatch.setattr(server.state, "extensions", {"ext_task_ctx": ext})
+    monkeypatch.setattr(
+        server.state,
+        "config",
+        {
+            "profiles": {"active": "default", "items": {"default": {}}},
+            "stream": {"turn_timeout_s": 5.0, "settle_ms": 50},
+            "mcp_prefix": {"mode": "manual"},
+        },
+    )
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(server.state, "record_usage_event", lambda *a, **kw: None)
+    server.state.session.reset()
+
+    async def _run_turn(lsm_delta: int, steps: int, dom_cards: int):
+        async def _feeder():
+            for _ in range(30):
+                if server.state.active_turn_queues:
+                    break
+                await asyncio.sleep(0.01)
+            q = next(iter(server.state.active_turn_queues.values()))
+            if lsm_delta > 0:
+                with err_log.open("a", encoding="utf-8") as fh:
+                    fh.write("INFO: Processing request of type CallToolRequest\n" * lsm_delta)
+            for i in range(steps):
+                await q.put({"type": "THOUGHT_DELTA", "delta": f"Step {i}: editing and verifying code\n"})
+            await q.put({"type": "TURN_DONE", "finalText": "实验台导出功能已实现并通过门禁。", "toolCards": dom_cards, "url": ext.url})
+
+        ft = asyncio.create_task(_feeder())
+        evs = [ev async for ev in execute_web_turn(server.state, ext, "实现导出功能", [], apply_prefix=False)]
+        await ft
+        return [e for e in evs if e["kind"] == "done"][-1]
+
+    # Case 1: Task mode with 33 LSM CallToolRequests + 24 thought steps + only 1 DOM card
+    done1 = asyncio.run(_run_turn(lsm_delta=33, steps=24, dom_cards=1))
+    assert done1["tool_cards"] == 33
+    assert done1["context_tool_units"] == 33
+    assert server.state.session.tool_card_count == 33
+    assert server.state.session.total_est_tokens(2000) > 66000
+
+    # Case 2: Pure cloud Task turn (0 LSM calls, 0 DOM cards, 20 trajectory steps)
+    done2 = asyncio.run(_run_turn(lsm_delta=0, steps=20, dom_cards=0))
+    assert done2["tool_cards"] == 0, "must NOT falsely mark MCP calls when lsm_delta=0 and dom_cards=0"
+    assert done2["context_tool_units"] == 10
+    assert server.state.session.tool_card_count == 43
+
+
+def test_mcp_master_switch_strict_manual_web_probe_and_crawler_401_guard(tmp_path, monkeypatch):
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    cur_pid = os.getpid()
+    _write_session(tmp_path, pid=cur_pid)
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    # 1) Public scanner GET /mcp 401 and historical CallToolRequest must NOT cause false 401 or false warm
+    (logs_dir / "lsm.out.log").write_text('INFO: 209.85.238.193:0 - "GET /mcp HTTP/1.1" 401 Unauthorized\n', encoding="utf-8")
+    (logs_dir / "lsm.err.log").write_text("INFO: Processing request of type CallToolRequest\n", encoding="utf-8")
+    monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
+
+    ext = server.ExtensionConnection(
+        ws=SimpleNamespace(send_text=AsyncMock()),
+        client_id="ext_mcp_v2",
+        profile_id="default",
+        url="https://gemini.google.com/app/conv_v2",
+        active_model="Neon",
+        editor_ready=True,
+    )
+    monkeypatch.setattr(server.state, "extensions", {"ext_mcp_v2": ext})
+    monkeypatch.setattr(server.state, "turn_lock", asyncio.Lock())
+    monkeypatch.setattr(server.state, "broadcast_companion", AsyncMock())
+    monkeypatch.setattr(server.state, "record_last_session", lambda *a, **kw: None)
+    server.state._mcp_tracker = None
+
+    monkeypatch.setattr(
+        server.state,
+        "config",
+        {
+            "profiles": {"active": "default", "items": {"default": {}}},
+            "permission_mode": "ask",
+            "mcp_prefix": {"enabled": True, "mode": "smart", "auto_retry_on_disconnect": True},
+        },
+    )
+    st0 = mcp_health.get_mcp_link_status(server.state)
+    assert st0["state"] == "cold", "GET /mcp 401 and stale err log must NOT false-trigger auth_expired or warm"
+    assert st0["web_chip_state"] == "unknown"
+
+    # 2) Master switch OFF -> disabled; normal msg allowed, explicit /mcp blocked
+    server.state.config["mcp_prefix"]["enabled"] = False
+    assert mcp_health.get_mcp_link_status(server.state)["state"] == "disabled"
+    assert mcp_health.should_auto_attach_mcp(server.state) == (False, "disabled")
+    assert mcp_health.evaluate_mcp_preflight(server.state, explicit_mcp=False)["action"] == "allow"
+    pf_off = mcp_health.evaluate_mcp_preflight(server.state, explicit_mcp=True, directive_cmd="mcp")
+    assert pf_off["action"] == "block" and pf_off["code"] == "mcp_disabled"
+
+    # 3) Re-enable + record web @ missing -> blocks before wasting Gemini turn
+    server.state.config["mcp_prefix"]["enabled"] = True
+    mcp_health.record_web_mcp_probe(server.state, available=False, detail="missing")
+    assert mcp_health.get_mcp_link_status(server.state)["state"] == "web_missing"
+    pf_miss = mcp_health.evaluate_mcp_preflight(server.state, explicit_mcp=True, directive_cmd="mcp")
+    assert pf_miss["action"] == "block" and pf_miss["code"] == "mcp_web_missing"
+
+    # 4) Strict manual mode: normal turn never auto-retries with MCP, explicit /mcp turn DOES retry once
+    mcp_health.record_web_mcp_probe(server.state, available=True, detail="Local Shell Mcp")
+    server.state.config["mcp_prefix"]["mode"] = "manual"
+    calls: list[bool] = []
+
+    async def fake_exec(_ext, _prompt, _imgs, **kw):
+        calls.append(bool(kw.get("apply_prefix")))
+        if len(calls) == 1:
+            txt = "Local Shell Mcp 会话刚断连，无法调用。"
+            yield {"kind": "delta", "text": txt}
+            yield {"kind": "done", "final_text": txt, "tool_cards": 0, "in_tokens": 5, "out_tokens": 10}
+        else:
+            txt = "重连成功。"
+            yield {"kind": "delta", "text": txt}
+            yield {"kind": "done", "final_text": txt, "tool_cards": 1, "in_tokens": 5, "out_tokens": 10}
+
+    monkeypatch.setattr(server, "execute_web_turn", fake_exec)
+
+    async def _run_text(txt: str):
+        body = {"contents": [{"role": "user", "parts": [{"text": txt}]}]}
+        return [ch async for ch in server.stream_turn_chunks(body, "gemini-web")]
+
+    calls.clear()
+    asyncio.run(_run_text("普通聊天不打mcp"))
+    assert calls == [False], "strict manual mode must NOT auto-retry non-/mcp turns with MCP"
+
+    calls.clear()
+    asyncio.run(_run_text("/mcp 帮我看目录"))
+    assert calls == [True, True], "explicit /mcp turn in manual mode MUST retry once so the task does not disconnect"

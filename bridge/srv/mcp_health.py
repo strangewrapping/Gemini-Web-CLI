@@ -1,4 +1,4 @@
-"""Live Local Shell MCP health monitor, smart on-demand prefix decision, and disconnect detector."""
+"""Live Local Shell MCP 3-segment health monitor, master switch, web @-probe, and preflight gate."""
 
 from __future__ import annotations
 
@@ -7,14 +7,17 @@ import json
 import os
 import re
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .config_helpers import _extract_conv_id
 
 DEFAULT_IDLE_TTL_S = 3600.0  # 60 minutes (paired with LSM 4h idle timeout)
 _HEALTH_CACHE_TTL_S = 4.0
+_TUNNEL_CACHE_TTL_S = 20.0
 
 _DISCONNECT_REPLY_RE = re.compile(
     r"(?:(?:local\s*shell\s*mcp|mcp\s*(?:会话|连接|服务|session))"
@@ -29,7 +32,8 @@ _AUTH_ERROR_REPLY_RE = re.compile(
     r"(?:401|unauthorized|鉴权|未授权|授权失效|重新授权|re-?auth)",
     re.IGNORECASE,
 )
-_MCP_HTTP_LINE_RE = re.compile(r'"(?:POST|GET|DELETE)\s+/mcp(?:\?[^"]*)?\s+HTTP/[0-9.]+"\s+(\d{3})\b')
+# Only count POST /mcp for OAuth 401 detection so public crawler GET /mcp probes cannot false-alarm.
+_MCP_HTTP_LINE_RE = re.compile(r'"POST\s+/mcp(?:\?[^"]*)?\s+HTTP/[0-9.]+"\s+(\d{3})\b')
 
 
 def _lsm_root() -> Optional[Path]:
@@ -39,6 +43,15 @@ def _lsm_root() -> Optional[Path]:
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return None
     return Path(r"D:\LSM-Standalone")
+
+
+def is_mcp_enabled(state: Any) -> bool:
+    mcp_cfg = state.resolve_prefix_settings() if hasattr(state, "resolve_prefix_settings") else ((getattr(state, "config", None) or {}).get("mcp_prefix") or {})
+    if not isinstance(mcp_cfg, dict):
+        return True
+    if "enabled" in mcp_cfg:
+        return bool(mcp_cfg["enabled"])
+    return True
 
 
 def _tracker(state: Any) -> Dict[str, Any]:
@@ -54,8 +67,15 @@ def _tracker(state: Any) -> Dict[str, Any]:
             "health_cache_ts": 0.0,
             "health_cache_url": "",
             "health_cache_ok": False,
+            "tunnel_cache_ts": 0.0,
+            "tunnel_cache_url": "",
+            "tunnel_cache_ok": None,
             "log_mtime": 0.0,
             "out_log_mtime": 0.0,
+            "web_chip_state": "unknown",
+            "web_chip_checked_at": 0.0,
+            "web_chip_detail": "",
+            "web_chip_options": [],
         }
         setattr(state, "_mcp_tracker", tr)
     return tr
@@ -124,6 +144,36 @@ def _probe_healthz(local_url: str, tr: Dict[str, Any], *, force: bool = False) -
     return ok
 
 
+def _probe_public_tunnel(mcp_url: str, tr: Dict[str, Any], *, force: bool = False) -> Optional[bool]:
+    """Check whether the public https tunnel endpoint is reachable (<500) without touching /mcp auth."""
+    raw = str(mcp_url or "").strip()
+    if not raw.lower().startswith("https://"):
+        return None
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        probe_url = f"{parsed.scheme}://{parsed.netloc}/healthz"
+    except Exception:
+        return None
+    now = time.monotonic()
+    if not force and tr.get("tunnel_cache_url") == probe_url and (now - float(tr.get("tunnel_cache_ts") or 0.0)) < _TUNNEL_CACHE_TTL_S:
+        return tr.get("tunnel_cache_ok")
+    ok = False
+    try:
+        req = urllib.request.Request(probe_url, method="GET", headers={"User-Agent": "GeminiWebBridge-Health/1.0"})
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            ok = int(getattr(resp, "status", 200)) < 500
+    except urllib.error.HTTPError as he:
+        ok = int(getattr(he, "code", 500)) < 500
+    except Exception:
+        ok = False
+    tr["tunnel_cache_ts"] = now
+    tr["tunnel_cache_url"] = probe_url
+    tr["tunnel_cache_ok"] = ok
+    return ok
+
+
 def count_lsm_tool_calls() -> int:
     """Count total CallToolRequest entries in the active LSM process's lsm.err.log."""
     root = _lsm_root()
@@ -140,6 +190,9 @@ def count_lsm_tool_calls() -> int:
 
 
 def _refresh_from_lsm_log(root: Path, pid: int, tr: Dict[str, Any]) -> None:
+    """Refresh idle timestamp ONLY for an already-bound warm conversation (never fake-warm new chats)."""
+    if int(tr.get("warm_pid") or 0) != pid or not str(tr.get("warm_conv_id") or "").strip():
+        return
     log_path = root / "logs" / "lsm.err.log"
     try:
         st = log_path.stat()
@@ -150,21 +203,18 @@ def _refresh_from_lsm_log(root: Path, pid: int, tr: Dict[str, Any]) -> None:
     tr["log_mtime"] = st.st_mtime
     try:
         with log_path.open("rb") as fh:
-            size = st.st_size
-            fh.seek(max(0, size - 2048))
+            fh.seek(max(0, st.st_size - 2048))
             tail = fh.read().decode("utf-8", errors="replace")
     except OSError:
         return
     if "CallToolRequest" in tail or "ListToolsRequest" in tail:
-        age = max(0.0, time.time() - st.st_mtime)
-        obs_ts = time.monotonic() - age
+        obs_ts = time.monotonic() - max(0.0, time.time() - st.st_mtime)
         if obs_ts > float(tr.get("last_warm_ts") or 0.0):
-            tr["warm_pid"] = pid
             tr["last_warm_ts"] = obs_ts
 
 
 def _refresh_from_lsm_access_log(root: Path, tr: Dict[str, Any]) -> None:
-    """Inspect lsm.out.log tail for recent /mcp 401 Unauthorized vs 2xx responses."""
+    """Inspect lsm.out.log tail for recent POST /mcp 401 Unauthorized vs 2xx responses."""
     out_path = root / "logs" / "lsm.out.log"
     try:
         st = out_path.stat()
@@ -175,8 +225,7 @@ def _refresh_from_lsm_access_log(root: Path, tr: Dict[str, Any]) -> None:
     tr["out_log_mtime"] = st.st_mtime
     try:
         with out_path.open("rb") as fh:
-            size = st.st_size
-            fh.seek(max(0, size - 4096))
+            fh.seek(max(0, st.st_size - 4096))
             tail = fh.read().decode("utf-8", errors="replace")
     except OSError:
         return
@@ -190,6 +239,54 @@ def _refresh_from_lsm_access_log(root: Path, tr: Dict[str, Any]) -> None:
         tr["auth_failed_ts"] = max(float(tr.get("auth_failed_ts") or 0.0), time.monotonic() - age)
     elif 200 <= last_code < 300:
         tr["auth_failed_ts"] = 0.0
+
+
+def record_web_mcp_probe(
+    state: Any,
+    *,
+    available: bool,
+    detail: str = "",
+    options: Optional[List[str]] = None,
+) -> None:
+    tr = _tracker(state)
+    tr["web_chip_state"] = "present" if available else "missing"
+    tr["web_chip_checked_at"] = time.time()
+    tr["web_chip_detail"] = str(detail or "").strip()
+    if options is not None:
+        tr["web_chip_options"] = [str(x) for x in options if str(x).strip()][:12]
+    if not available:
+        tr["warm_conv_id"] = ""
+
+
+def clear_web_mcp_probe(state: Any) -> None:
+    tr = _tracker(state)
+    tr["web_chip_state"] = "unknown"
+    tr["web_chip_checked_at"] = 0.0
+    tr["web_chip_detail"] = ""
+    tr["web_chip_options"] = []
+
+
+async def probe_mcp_web_chip(state: Any, ext: Any, *, timeout_s: float = 6.0) -> Dict[str, Any]:
+    """Actively probe Gemini Web's @-mention popover via extension without sending a message."""
+    if ext is None:
+        return {"ok": False, "skipped": True, "reason": "extension_offline"}
+    mcp_cfg = state.resolve_prefix_settings() if hasattr(state, "resolve_prefix_settings") else {}
+    app_name = str(mcp_cfg.get("app_name") or "Local Shell Mcp")
+    chip_query = str(mcp_cfg.get("chip_query") or "Local")
+    try:
+        resp = await state.send_ext_request(
+            ext,
+            {"type": "PROBE_MCP_CHIP", "appName": app_name, "chipQuery": chip_query, "waitMs": 1400},
+            timeout_s=timeout_s,
+        )
+    except Exception as exc:
+        return {"ok": False, "skipped": True, "reason": str(exc)}
+    if isinstance(resp, dict) and resp.get("ok") and not resp.get("skipped"):
+        avail = bool(resp.get("available"))
+        opts = resp.get("visibleOptions") if isinstance(resp.get("visibleOptions"), list) else []
+        detail = str(resp.get("matchedLabel") or "") if avail else f"未在网页 @ 列表中找到 {app_name}"
+        record_web_mcp_probe(state, available=avail, detail=detail, options=opts)
+    return resp if isinstance(resp, dict) else {"ok": False, "reason": "invalid_response"}
 
 
 def mark_mcp_warm(state: Any, pid: Optional[int] = None, conv_id: Optional[str] = None) -> None:
@@ -214,6 +311,9 @@ def mark_mcp_warm(state: Any, pid: Optional[int] = None, conv_id: Optional[str] 
     tr["last_disconnect_ts"] = 0.0
     tr["last_disconnect_reason"] = ""
     tr["auth_failed_ts"] = 0.0
+    if tr.get("web_chip_state") != "present":
+        tr["web_chip_state"] = "present"
+        tr["web_chip_checked_at"] = time.time()
 
 
 def mark_mcp_disconnected(state: Any, reason: str = "disconnected") -> None:
@@ -255,69 +355,151 @@ def is_mcp_disconnect_reply(text: str, tool_cards: int = 0) -> bool:
     return bool(_DISCONNECT_REPLY_RE.search(head))
 
 
-def get_mcp_link_status(state: Any, *, probe_http: bool = True, force_probe: bool = False) -> Dict[str, Any]:
+def _norm_ws_path(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    try:
+        s = str(Path(s).resolve())
+    except Exception:
+        pass
+    return s.rstrip("\\/").lower()
+
+
+def get_mcp_link_status(
+    state: Any,
+    *,
+    probe_http: bool = True,
+    force_probe: bool = False,
+    cli_cwd: str = "",
+) -> Dict[str, Any]:
     mcp_cfg = state.resolve_prefix_settings() if hasattr(state, "resolve_prefix_settings") else (state.config.get("mcp_prefix") or {})
+    enabled = is_mcp_enabled(state)
     mode = str(mcp_cfg.get("mode") or "smart").strip().lower()
+    app_name = str(mcp_cfg.get("app_name") or "Local Shell Mcp")
     idle_ttl_s = float(mcp_cfg.get("smart_idle_ttl_s") or DEFAULT_IDLE_TTL_S)
-    root = _lsm_root()
+    tr = _tracker(state)
+    web_chip_state = str(tr.get("web_chip_state") or "unknown")
+    web_chip_checked_at = float(tr.get("web_chip_checked_at") or 0.0)
+    web_chip_detail = str(tr.get("web_chip_detail") or "")
+    web_chip_options = list(tr.get("web_chip_options") or [])
+
     base_out: Dict[str, Any] = {
         "configured": False,
-        "state": "none",
-        "reason": "no_session",
+        "enabled": enabled,
+        "state": "disabled" if not enabled else "none",
+        "reason": "disabled_by_user" if not enabled else "no_session",
         "provider": "",
         "pid": None,
         "local_url": "",
         "mcp_url": "",
         "workspace_root": "",
+        "workspace_mismatch": False,
         "idle_s": None,
         "mode": mode,
+        "app_name": app_name,
+        "web_chip_state": web_chip_state,
+        "web_chip_checked_at": web_chip_checked_at,
+        "web_chip_detail": web_chip_detail,
+        "web_chip_options": web_chip_options,
+        "checks": {
+            "local": {"ok": False, "state": "none", "detail": "未检测到单机 LSM 会话"},
+            "tunnel_auth": {"ok": False, "state": "none", "detail": "未配置公网隧道"},
+            "web_chip": {
+                "ok": web_chip_state == "present",
+                "state": web_chip_state,
+                "detail": web_chip_detail or ("已确认存在" if web_chip_state == "present" else ("未在网页 @ 列表中找到" if web_chip_state == "missing" else "尚未在网页实测 @ 列表")),
+                "checked_at": web_chip_checked_at,
+            },
+        },
     }
-    if root is None:
-        return base_out
-    sess_path = root / "runtime" / "session.json"
-    if not sess_path.is_file():
-        return base_out
-    try:
-        sess = json.loads(sess_path.read_text(encoding="utf-8"))
-        if not isinstance(sess, dict):
-            return base_out
-    except Exception:
+
+    root = _lsm_root()
+    sess = None
+    if root is not None:
+        sess_path = root / "runtime" / "session.json"
+        if sess_path.is_file():
+            try:
+                parsed = json.loads(sess_path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    sess = parsed
+            except Exception:
+                sess = None
+
+    if not sess:
         return base_out
 
     pid = int(sess.get("lsm_pid") or 0)
     local_url = str(sess.get("local_url") or "").strip()
     mcp_url = str(sess.get("mcp_url") or "").strip()
+    ws_root = str(sess.get("workspace_root") or "")
     provider = str(sess.get("tunnel_provider") or ("cloudflare" if sess.get("cloudflared_pid") else "local")).strip().lower()
+    ws_mismatch = bool(cli_cwd and ws_root and _norm_ws_path(cli_cwd) != _norm_ws_path(ws_root))
+
     base_out.update({
         "configured": True,
         "provider": provider,
         "pid": pid or None,
         "local_url": local_url,
         "mcp_url": mcp_url,
-        "workspace_root": str(sess.get("workspace_root") or ""),
+        "workspace_root": ws_root,
+        "workspace_mismatch": ws_mismatch,
     })
 
-    tr = _tracker(state)
-    if pid > 0 and not _is_pid_alive(pid):
-        base_out.update({"state": "offline", "reason": "pid_dead"})
-        return base_out
-    if probe_http and local_url and not _probe_healthz(local_url, tr, force=force_probe):
-        base_out.update({"state": "offline", "reason": "healthz_failed"})
-        return base_out
+    pid_alive = (pid <= 0) or _is_pid_alive(pid)
+    healthz_ok = True if (not probe_http or not local_url) else _probe_healthz(local_url, tr, force=force_probe)
+    local_ok = bool(pid_alive and healthz_ok)
+    if not pid_alive:
+        base_out["checks"]["local"] = {"ok": False, "state": "offline", "detail": f"LSM 进程已退出 (PID {pid})"}
+    elif not healthz_ok:
+        base_out["checks"]["local"] = {"ok": False, "state": "offline", "detail": "本机 /healthz 未响应"}
+    elif ws_mismatch:
+        base_out["checks"]["local"] = {"ok": False, "state": "mismatch", "detail": f"目录错位 (LSM={ws_root})"}
+    else:
+        base_out["checks"]["local"] = {"ok": True, "state": "ok", "detail": ws_root or local_url}
 
-    if pid > 0:
-        _refresh_from_lsm_log(root, pid, tr)
-    _refresh_from_lsm_access_log(root, tr)
+    if local_ok and root is not None:
+        if pid > 0:
+            _refresh_from_lsm_log(root, pid, tr)
+        _refresh_from_lsm_access_log(root, tr)
 
-    now = time.monotonic()
+    tunnel_ok = _probe_public_tunnel(mcp_url, tr, force=force_probe) if (probe_http and local_ok and mcp_url) else tr.get("tunnel_cache_ok")
     last_warm = float(tr.get("last_warm_ts") or 0.0)
     last_disc = float(tr.get("last_disconnect_ts") or 0.0)
     auth_fail = float(tr.get("auth_failed_ts") or 0.0)
     warm_pid = int(tr.get("warm_pid") or 0)
+    auth_expired = bool(auth_fail > max(last_warm, 0.0))
 
-    if auth_fail > max(last_warm, 0.0):
+    if not local_ok:
+        base_out["checks"]["tunnel_auth"] = {"ok": False, "state": "offline", "detail": "本机服务离线"}
+    elif tunnel_ok is False:
+        base_out["checks"]["tunnel_auth"] = {"ok": False, "state": "offline", "detail": "公网隧道不可达"}
+    elif auth_expired:
+        base_out["checks"]["tunnel_auth"] = {"ok": False, "state": "auth_expired", "detail": "POST /mcp 返回 401，需在网页重新授权"}
+    else:
+        tun_lbl = "Tailscale 固定域名" if provider == "tailscale" else ("Cloudflare 隧道" if provider == "cloudflare" else "本地通道")
+        base_out["checks"]["tunnel_auth"] = {"ok": True, "state": "ok", "detail": f"{tun_lbl}正常"}
+
+    if not enabled:
+        base_out.update({"state": "disabled", "reason": "disabled_by_user"})
+        return base_out
+    if not pid_alive:
+        base_out.update({"state": "offline", "reason": "pid_dead"})
+        return base_out
+    if not healthz_ok:
+        base_out.update({"state": "offline", "reason": "healthz_failed"})
+        return base_out
+    if tunnel_ok is False:
+        base_out.update({"state": "offline", "reason": "tunnel_unreachable"})
+        return base_out
+    if auth_expired:
         base_out.update({"state": "auth_expired", "reason": "oauth_401"})
         return base_out
+    if web_chip_state == "missing":
+        base_out.update({"state": "web_missing", "reason": "web_chip_missing"})
+        return base_out
+
+    now = time.monotonic()
     if last_disc > last_warm:
         base_out.update({"state": "cold", "reason": tr.get("last_disconnect_reason") or "after_disconnect"})
         return base_out
@@ -345,6 +527,8 @@ def get_mcp_link_status(state: Any, *, probe_http: bool = True, force_probe: boo
 
 
 def should_auto_attach_mcp(state: Any) -> Tuple[bool, str]:
+    if not is_mcp_enabled(state):
+        return False, "disabled"
     perm = str((state.config or {}).get("permission_mode") or "ask").strip().lower()
     if perm == "readonly":
         return False, "readonly"
@@ -352,17 +536,6 @@ def should_auto_attach_mcp(state: Any) -> Tuple[bool, str]:
     if st["state"] == "cold":
         return True, str(st.get("reason") or "session_cold")
     return False, str(st.get("state") or "none")
-
-
-def _norm_ws_path(raw: str) -> str:
-    s = str(raw or "").strip()
-    if not s:
-        return ""
-    try:
-        s = str(Path(s).resolve())
-    except Exception:
-        pass
-    return s.rstrip("\\/").lower()
 
 
 def evaluate_mcp_preflight(
@@ -373,24 +546,40 @@ def evaluate_mcp_preflight(
     directive_cmd: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Unified pre-send MCP right-of-way gate (red-light stops before wasting a Gemini turn)."""
-    st = get_mcp_link_status(state, probe_http=True)
+    st = get_mcp_link_status(state, probe_http=True, cli_cwd=cli_cwd)
     lsm_state = str(st.get("state") or "none")
+    if lsm_state == "disabled":
+        if explicit_mcp:
+            return {
+                "action": "block",
+                "code": "mcp_disabled",
+                "message": (
+                    "**MCP 总开关当前已关闭（已拦停 `/mcp`，未消耗额度）**\n\n"
+                    "- 请先运行 `/mcp on` 或在 `/ui` 伴生窗打开 **MCP 开关** 后再使用 `/mcp`。\n"
+                    "- 若只想纯聊天不调本地工具，去掉 `/mcp` 前缀直接发即可。"
+                ),
+                "status": st,
+            }
+        return {"action": "allow", "code": "", "message": "", "status": st}
+
     if lsm_state == "none":
         return {"action": "allow", "code": "", "message": "", "status": st}
 
     perm = str((state.config or {}).get("permission_mode") or "ask").strip().lower()
     mode = str(st.get("mode") or "smart").strip().lower()
     cmd = str(directive_cmd or "").strip().lower()
-    wants_mcp = bool(explicit_mcp or (mode == "smart" and perm != "readonly" and cmd not in {"raw", "web"}))
+    wants_mcp = bool(explicit_mcp or (mode in {"smart", "always"} and perm != "readonly" and cmd not in {"raw", "web"}))
 
     if explicit_mcp and lsm_state == "offline":
+        detail = str(((st.get("checks") or {}).get("tunnel_auth") or {}).get("detail") or ((st.get("checks") or {}).get("local") or {}).get("detail") or "")
         return {
             "action": "block",
             "code": "mcp_offline",
             "message": (
-                "**Local Shell Mcp 当前离线（已拦停本次发送，未消耗额度）**\n\n"
-                "- 请先运行 `/mcp start`（或 `/mcp restart`）启动本机 MCP 服务后再重试。\n"
-                "- 若只想纯聊天不调本地工具，去掉 `/mcp` 前缀（或加 `/raw`）即可直接发。"
+                f"**Local Shell Mcp 当前离线（已拦停本次发送，未消耗额度）**\n\n"
+                f"- 检测结果：{detail or st.get('reason')}\n"
+                "- 请先运行 `/mcp start`（或 `/mcp restart`）启动本机服务与隧道后再重试。\n"
+                "- 若只想纯聊天不调本地工具，去掉 `/mcp` 前缀（或关闭 `/mcp off`）即可直接发。"
             ),
             "status": st,
         }
@@ -403,7 +592,21 @@ def evaluate_mcp_preflight(
                 "**Local Shell Mcp 鉴权已失效 (401 Unauthorized) — 已在本地拦停，未消耗额度**\n\n"
                 "1. 运行 `/mcp pin` 复制管理员 PIN；\n"
                 "2. 运行 `/browser show` 到 Gemini 网页对 `Local Shell Mcp` 点一次**重新授权**；\n"
-                "3. 授权完成后直接重发本轮即可（若只想纯聊天跳过 MCP，可用 `/raw <内容>`）。"
+                "3. 授权完成后直接重发本轮即可（若只想纯聊天跳过 MCP，可用 `/raw <内容>` 或 `/mcp off`）。"
+            ),
+            "status": st,
+        }
+
+    if wants_mcp and lsm_state == "web_missing":
+        app_name = str(st.get("app_name") or "Local Shell Mcp")
+        return {
+            "action": "block",
+            "code": "mcp_web_missing",
+            "message": (
+                f"**Gemini 网页 `@` 列表中未找到 `{app_name}` — 已在本地拦停，未消耗额度**\n\n"
+                "1. 运行 `/browser show` 打开 Gemini 网页，检查扩展/工具中是否已添加并启用该 MCP；\n"
+                "2. 确认网页输入 `@` 能看到它后，运行 `/mcp check`（或在 `/ui` 点「立即实测」）刷新状态；\n"
+                "3. 若只想纯聊天不调工具，可用 `/raw <内容>` 或 `/mcp off`。"
             ),
             "status": st,
         }
@@ -433,7 +636,7 @@ def evaluate_mcp_preflight(
                     f"**工作区错位（已拦停 `/mcp`，防止跨项目误改）**\n\n"
                     f"- 终端当前目录：`{cli_cwd}`\n"
                     f"- LSM 仍绑定旧目录：`{st.get('workspace_root')}`\n"
-                    "- 请先运行 `/mcp restart` 把 LSM 切到当前目录后再发（若不想调本地工具，去掉 `/mcp` 即可）。"
+                    "- 请先运行 `/mcp restart`（或在 `/ui` 点「重启对齐目录」）后再发。"
                 ),
                 "status": st,
             }

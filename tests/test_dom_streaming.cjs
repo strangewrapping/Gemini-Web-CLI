@@ -288,10 +288,122 @@ async function testActiveThinkingProgressExtendsTurnTimeout(source) {
   assert.ok(done && done.finalText.includes('长任务全部门禁通过'), 'long active task must finish cleanly');
 }
 
+async function testProbeMcpChipAndStrictMissingAbortsBeforeSend(source) {
+  let listener = null;
+  let mentionHasLocal = true;
+  let sendClicked = false;
+  const events = [];
+
+  const editor = makeElement('div');
+  editor.className = 'ql-editor';
+  editor.attrs['contenteditable'] = 'true';
+  const sendBtn = makeElement('button');
+  sendBtn.attrs['aria-label'] = '发送';
+  sendBtn.click = () => { sendClicked = true; };
+
+  const localOpt = makeElement('button');
+  localOpt.attrs['role'] = 'option';
+  localOpt.textContent = 'Local Shell Mcp';
+  localOpt.innerText = 'Local Shell Mcp';
+
+  const otherOpt = makeElement('button');
+  otherOpt.attrs['role'] = 'option';
+  otherOpt.textContent = 'Google Workspace';
+  otherOpt.innerText = 'Google Workspace';
+
+  let popoverOpen = false;
+  const context = {
+    chrome: {
+      runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        sendMessage(msg) {
+          if (msg && msg.type === 'BRIDGE_EVENT') events.push(msg.event);
+          return Promise.resolve();
+        },
+      },
+    },
+    window: {
+      getComputedStyle: (el) => el.style,
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    document: {
+      body: makeElement('body'),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      dispatchEvent(ev) {
+        if (ev && ev.key === 'Escape') popoverOpen = false;
+        return true;
+      },
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'delete') { editor.innerText = ''; editor.textContent = ''; return true; }
+        if (cmd === 'insertText') {
+          editor.innerText += val;
+          editor.textContent += val;
+          if (String(val || '').includes('@')) popoverOpen = true;
+          return true;
+        }
+        return false;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('ql-editor')) return [editor];
+        if (sel.includes('发送')) return [sendBtn];
+        if (sel.includes('.cdk-overlay-container [role="option"]')) {
+          if (!popoverOpen) return [];
+          return mentionHasLocal ? [localOpt, otherOpt] : [otherOpt];
+        }
+        return [];
+      },
+      querySelector() { return null; },
+    },
+    location: { href: 'https://gemini.google.com/app/probe1234', pathname: '/app/probe1234' },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t, opts) { this.type = t; Object.assign(this, opts || {}); },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    Event: function Event(t) { this.type = t; },
+    MutationObserver: function MutationObserver() { this.observe = () => {}; this.disconnect = () => {}; },
+    setTimeout, clearTimeout, Date, Promise,
+  };
+  vm.runInNewContext(source, context);
+
+  // 1) Probe finds Local Shell Mcp and leaves editor spotless
+  const pOk = await context.__GWB_DOM__.probeMcpChipAvailability({ appName: 'Local Shell Mcp', chipQuery: 'Local', waitMs: 400 });
+  assert.equal(pOk.ok, true);
+  assert.equal(pOk.available, true);
+  assert.equal(editor.innerText, '', 'probe must clear editor afterwards');
+
+  // 2) When Local Shell Mcp is missing from @ menu, probe reports available=false
+  mentionHasLocal = false;
+  const pMiss = await context.__GWB_DOM__.probeMcpChipAvailability({ appName: 'Local Shell Mcp', chipQuery: 'Local', waitMs: 400 });
+  assert.equal(pMiss.ok, true);
+  assert.equal(pMiss.available, false);
+  assert.ok(pMiss.visibleOptions.includes('Google Workspace'));
+  assert.equal(editor.innerText, '');
+
+  // 3) Real turn with strict_chip=true aborts BEFORE clicking Send and emits mcp_web_missing
+  listener({
+    type: 'BRIDGE_SEND_PROMPT',
+    payload: {
+      turnId: 'turn_strict_miss',
+      text: '帮我查目录',
+      prefixConfig: { apply: true, app_name: 'Local Shell Mcp', chip_query: 'Local', trigger_chip: true, strict_chip: true, chip_wait_ms: 260 },
+    },
+  }, {}, () => {});
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline && !events.some((e) => e.type === 'TURN_ERROR')) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  assert.equal(sendClicked, false, 'strict missing chip MUST abort before clicking Send');
+  const errEv = events.find((e) => e.type === 'TURN_ERROR');
+  assert.ok(errEv && errEv.code === 'mcp_web_missing', 'must emit TURN_ERROR code=mcp_web_missing');
+  assert.equal(editor.innerText, '', 'aborted turn must leave editor clean');
+}
+
 module.exports = {
   testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode,
   testTaskModeSendButtonInvariantAndSingleFileInput,
   testActiveThinkingProgressExtendsTurnTimeout,
+  testProbeMcpChipAndStrictMissingAbortsBeforeSend,
 };
 
 if (require.main === module) {
@@ -301,6 +413,7 @@ if (require.main === module) {
     await testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode(source);
     await testTaskModeSendButtonInvariantAndSingleFileInput(source);
     await testActiveThinkingProgressExtendsTurnTimeout(source);
+    await testProbeMcpChipAndStrictMissingAbortsBeforeSend(source);
   })().catch((err) => {
     console.error(err);
     process.exit(1);

@@ -8,7 +8,7 @@
   let theme = localStorage.getItem('gwb_theme') || 'dark';
   let langLocalOverrideUntil = 0;
   let themeLocalOverrideUntil = 0;
-  let mcpOpen = localStorage.getItem('gwb_mcp_open') === '1';
+  let mcpOpen = localStorage.getItem('gwb_mcp_open') !== '0';
   let currentState = null;
   let toastTimer = 0;
   let browserHidden = true;
@@ -77,9 +77,72 @@
   }
 
   function modeLabel(mode) {
-    if (mode === 'first_turn') return tr('modeFirstTurn');
     if (mode === 'manual') return tr('modeManual');
-    return tr('modeAlways');
+    return tr('modeSmart');
+  }
+
+  function renderMcpHealth(st) {
+    const mcpCfg = (st.config && st.config.mcp_prefix) || {};
+    const enabled = mcpCfg.enabled !== false;
+    const rawMode = (mcpCfg.mode || 'smart').toLowerCase();
+    const uiMode = rawMode === 'manual' ? 'manual' : 'smart';
+    const live = st.mcp || {};
+    const stName = !enabled ? 'disabled' : String(live.state || 'none').toLowerCase();
+    const webSt = String(live.web_chip_state || 'unknown').toLowerCase();
+
+    const badge = $('mcpModeSummary');
+    let pillTxt = tr('mcpStateNone');
+    let pillCls = 'status-pill';
+    if (stName === 'disabled') { pillTxt = tr('mcpStateDisabled'); pillCls = 'status-pill'; }
+    else if (stName === 'warm') { pillTxt = tr('mcpStateWarm'); pillCls = 'status-pill ok'; }
+    else if (stName === 'cold') {
+      pillTxt = webSt === 'present' ? tr('mcpStateReady') : tr('mcpStateUnchecked');
+      pillCls = webSt === 'present' ? 'status-pill ok' : 'status-pill warn';
+    } else if (stName === 'web_missing') { pillTxt = tr('mcpStateMissing'); pillCls = 'status-pill err'; }
+    else if (stName === 'auth_expired') { pillTxt = tr('mcpStateReauth'); pillCls = 'status-pill err'; }
+    else if (stName === 'offline') { pillTxt = tr('mcpStateOffline'); pillCls = 'status-pill err'; }
+    badge.textContent = pillTxt;
+    badge.className = pillCls;
+
+    const chkEnabled = $('cfgMcpEnabled');
+    if (chkEnabled) chkEnabled.checked = enabled;
+    const checksBox = $('mcpChecksBox');
+    if (checksBox) checksBox.classList.toggle('is-disabled', !enabled);
+
+    const checks = live.checks || {};
+    const paintRow = (dotId, txtId, chk) => {
+      const dEl = $(dotId);
+      const tEl = $(txtId);
+      if (!dEl || !tEl) return;
+      const c = chk || {};
+      const cs = String(c.state || 'unknown');
+      dEl.className = 'mcp-dot ' + (c.ok ? 'ok' : (cs === 'unknown' || cs === 'mismatch' || cs === 'none' ? 'warn' : 'err'));
+      const txt = c.detail || cs;
+      tEl.textContent = txt;
+      tEl.title = txt;
+    };
+    paintRow('mcpDotLocal', 'mcpTxtLocal', checks.local);
+    paintRow('mcpDotTunnel', 'mcpTxtTunnel', checks.tunnel_auth);
+    paintRow('mcpDotWeb', 'mcpTxtWeb', checks.web_chip);
+
+    const tsEl = $('mcpCheckedAt');
+    if (tsEl) {
+      const checkedAt = Number(live.web_chip_checked_at || 0);
+      tsEl.textContent = checkedAt > 0 ? (tr('lastCheck') + formatLocalTime(new Date(checkedAt * 1000).toISOString())) : '';
+    }
+
+    document.querySelectorAll('#modeSegmented .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mode === uiMode);
+    });
+    const hintEl = $('mcpModeHint');
+    if (hintEl) {
+      hintEl.textContent = !enabled ? tr('modeOffHint') : (uiMode === 'manual' ? tr('modeManualHint') : tr('modeSmartHint'));
+    }
+    if (document.activeElement !== $('cfgAppName')) $('cfgAppName').value = mcpCfg.app_name || 'Local Shell Mcp';
+    if (document.activeElement !== $('cfgChipQuery')) $('cfgChipQuery').value = mcpCfg.chip_query || 'Local';
+    $('cfgTriggerChip').checked = mcpCfg.trigger_chip !== false;
+    $('cfgExtraScope').value = mcpCfg.extra_prefix_scope || 'first_turn';
+    if (document.activeElement !== $('cfgExtraPrefix')) $('cfgExtraPrefix').value = mcpCfg.extra_prefix || '';
   }
 
   function applyPinState(pinned) {
@@ -371,17 +434,7 @@
       breakdownEl.classList.add('hidden');
     }
 
-    const mcp = (st.config && st.config.mcp_prefix) || {};
-    const mode = mcp.mode || 'always';
-    $('mcpModeSummary').textContent = modeLabel(mode);
-    document.querySelectorAll('#modeSegmented .seg-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.mode === mode);
-    });
-    if (document.activeElement !== $('cfgAppName')) $('cfgAppName').value = mcp.app_name || 'Local Shell Mcp';
-    if (document.activeElement !== $('cfgChipQuery')) $('cfgChipQuery').value = mcp.chip_query || 'Local';
-    $('cfgTriggerChip').checked = mcp.trigger_chip !== false;
-    $('cfgExtraScope').value = mcp.extra_prefix_scope || 'first_turn';
-    if (document.activeElement !== $('cfgExtraPrefix')) $('cfgExtraPrefix').value = mcp.extra_prefix || '';
+    renderMcpHealth(st);
 
     const mediaCfg = (st.config && st.config.media) || {};
     $('cfgAutoOpenMedia').checked = !!mediaCfg.auto_open_image;
