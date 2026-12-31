@@ -30,11 +30,13 @@ def _resolve_prefix_decision(state: Any, override: Optional[bool]) -> tuple[bool
     mode = str(state.resolve_prefix_settings().get("mode") or "smart").lower()
     if mode == "always":
         return True, ""
-    if mode == "first_turn":
-        return (state.session.turn_count == 0), ""
-    if mode == "smart":
+    if mode in {"smart", "first_turn"}:
         should_attach, reason = should_auto_attach_mcp(state)
-        return should_attach, (reason if should_attach else "")
+        if should_attach:
+            return True, reason
+        if mode == "first_turn" and reason == "none":
+            return (state.session.turn_count == 0), ""
+        return False, ""
     return False, ""
 
 

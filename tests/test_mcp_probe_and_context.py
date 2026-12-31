@@ -241,3 +241,55 @@ def test_public_tunnel_probe_uses_strict_certifi_direct_fallback_and_2xx_guard(t
 
     st_forced = mcp_health.get_mcp_link_status(server.state, probe_http=True, force_probe=True)
     assert st_forced["state"] == "offline" and st_forced["reason"] == "tunnel_unreachable"
+
+
+def test_transient_401_grace_disconnect_regex_and_legacy_first_turn_mode(tmp_path, monkeypatch):
+    import time
+    from bridge.srv.turn_engine import _resolve_prefix_decision
+
+    # 1) New Chinese disconnect phrasing is detected
+    msg = "Local Shell Mcp 这一轮仍然没有接入到会话里（工具列表里看不到本地 Shell 连接），所以我还是无法访问 E:\\door。"
+    assert mcp_health.is_mcp_disconnect_reply(msg, 0) is True
+
+    # 2) Single fresh POST /mcp 401 (<10s) does NOT false-alarm auth_expired (Google OAuth auto-refresh window)
+    monkeypatch.setenv("LSM_STANDALONE_ROOT", str(tmp_path))
+    cur_pid = os.getpid()
+    _write_session(tmp_path, pid=cur_pid)
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    out_log = logs_dir / "lsm.out.log"
+    out_log.write_text(
+        'INFO: 192.178.21.8:0 - "POST /mcp HTTP/1.1" 404 Not Found\n'
+        'INFO: 192.178.21.7:0 - "POST /mcp HTTP/1.1" 401 Unauthorized\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mcp_health, "_probe_healthz", lambda _url, _tr, force=False: True)
+    server.state._mcp_tracker = None
+    monkeypatch.setattr(
+        server.state,
+        "config",
+        {"profiles": {"active": "default", "items": {"default": {}}}, "permission_mode": "ask", "mcp_prefix": {"enabled": True, "mode": "first_turn"}},
+    )
+    st_fresh = mcp_health.get_mcp_link_status(server.state)
+    assert st_fresh["state"] == "cold", "single fresh 401 must allow OAuth auto-refresh grace instead of flashing auth_expired"
+
+    # 2b) Legacy first_turn mode behaves like smart when LSM is configured, even on resumed chat (turn_count=8)
+    server.state.session.turn_count = 8
+    apply_p, wake_reason = _resolve_prefix_decision(server.state, None)
+    assert apply_p is True and wake_reason, "legacy first_turn must auto-attach MCP when resumed session is cold"
+
+    # 3) Subsequent POST /mcp 200 clears pending 401 completely
+    out_log.write_text('INFO: 192.178.21.7:0 - "POST /mcp HTTP/1.1" 200 OK\n', encoding="utf-8")
+    os.utime(out_log, (time.time() + 2, time.time() + 2))
+    st_ok = mcp_health.get_mcp_link_status(server.state)
+    assert st_ok["state"] != "auth_expired"
+
+    # 4) 2 consecutive POST /mcp 401s immediately trigger auth_expired
+    out_log.write_text(
+        'INFO: 192.178.21.7:0 - "POST /mcp HTTP/1.1" 401 Unauthorized\n'
+        'INFO: 192.178.21.7:0 - "POST /mcp HTTP/1.1" 401 Unauthorized\n',
+        encoding="utf-8",
+    )
+    os.utime(out_log, (time.time() + 4, time.time() + 4))
+    st_double = mcp_health.get_mcp_link_status(server.state)
+    assert st_double["state"] == "auth_expired" and st_double["reason"] == "oauth_401"
