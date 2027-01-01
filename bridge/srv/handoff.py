@@ -322,18 +322,23 @@ async def perform_handoff(state: Any, ext: ExtensionConnection, execute_web_turn
         try:
             opened = await state.send_ext_request(ext, {"type": "NEW_CHAT"}, timeout_s=30.0)
             if isinstance(opened, dict) and opened.get("type") == "NEW_CHAT_DONE" and opened.get("ok"):
-                new_chat_ok = True
-                new_chat_has_dom_state = ("thinkingLevel" in opened or "activeModel" in opened or "chatMode" in opened)
-                if opened.get("url"):
-                    new_url = str(opened["url"])
-                if opened.get("activeModel"):
-                    ext.active_model = str(opened["activeModel"])
-                if "thinkingLevel" in opened:
-                    ext.thinking_level = str(opened.get("thinkingLevel") or "")
-                if opened.get("chatMode"):
-                    ext.chat_mode = str(opened["chatMode"])
-                break
-            new_chat_err = str((opened or {}).get("error") or "NEW_CHAT did not confirm ready")
+                cand_url = str(opened.get("url") or "https://gemini.google.com/app")
+                landed_cid = _extract_conv_id(cand_url)
+                if landed_cid:
+                    new_chat_err = f"NEW_CHAT stayed on existing conversation ({landed_cid})"
+                else:
+                    new_chat_ok = True
+                    new_chat_has_dom_state = ("thinkingLevel" in opened or "activeModel" in opened or "chatMode" in opened)
+                    new_url = cand_url
+                    if opened.get("activeModel"):
+                        ext.active_model = str(opened["activeModel"])
+                    if "thinkingLevel" in opened:
+                        ext.thinking_level = str(opened.get("thinkingLevel") or "")
+                    if opened.get("chatMode"):
+                        ext.chat_mode = str(opened["chatMode"])
+                    break
+            else:
+                new_chat_err = str((opened or {}).get("error") or "NEW_CHAT did not confirm ready")
         except Exception as exc:
             new_chat_err = str(exc)
         if nc_attempt == 0:

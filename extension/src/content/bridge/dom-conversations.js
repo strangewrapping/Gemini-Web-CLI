@@ -183,8 +183,11 @@
   }
 
   async function openNewChat(noHardReload) {
+    const isLandingPath = function () {
+      return /^\/(?:u\/\d+\/)?app\/?$/i.test(String((location && location.pathname) || ''));
+    };
     const currentEditor = D.findEditor();
-    if (/^\/app\/?$/.test(location.pathname) && currentEditor &&
+    if (isLandingPath() && currentEditor &&
         D.countExistingUserTurns() === 0 && !D.normText(currentEditor.innerText || '')) {
       return noHardReload ? true : { ok: true, url: location.href };
     }
@@ -208,9 +211,13 @@
     let ready = false;
     while (Date.now() < deadline) {
       await D.sleep(200);
-      if (D.findEditor() && D.countExistingUserTurns() === 0) { ready = true; break; }
+      if (isLandingPath() && D.findEditor() && D.countExistingUserTurns() === 0) { ready = true; break; }
     }
-    return noHardReload ? ready : { ok: ready, url: location.href, error: ready ? '' : 'New chat is not ready.' };
+    return noHardReload ? ready : {
+      ok: ready,
+      url: location.href,
+      error: ready ? '' : ('New chat did not navigate to /app (stayed at ' + (location.pathname || '') + ').')
+    };
   }
 
   Object.assign(D, {

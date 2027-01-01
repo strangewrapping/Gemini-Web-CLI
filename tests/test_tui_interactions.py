@@ -37,6 +37,8 @@ def test_screenshot_ctrl_v_paste_chip_and_composer_right_click(monkeypatch, tmp_
 
     # Chips adjacent to Chinese punctuation without spaces must still parse cleanly
     from bridge.gemini_sse import extract_latest_user_turn
+    fake_png_2 = b"\x89PNG\r\n\x1a\n" + b"\x01" * 16 + b"\x00\x00\x00\x00IEND\xaeB`\x82"
+    monkeypatch.setattr(clip_mod, "clipboard_get_image_bytes", lambda: (fake_png_2, ".png", "shot2.png"))
     pm.paste_into_composer(buf)
     raw_glued = "[Image #1]，然后动作[Image #2]，按理说"
     exp_glued = pm.expand_chips(raw_glued)
