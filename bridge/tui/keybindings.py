@@ -122,6 +122,17 @@ def build_keybindings(sess: Any) -> KeyBindings:
         else:
             buf.start_completion(select_first=False)
 
+    def _notify_recalled_chips(text: str) -> None:
+        valid, missing = sess.paste.inspect_chips_in_text(text)
+        if valid <= 0 and missing <= 0:
+            return
+        if missing == 0:
+            sess.show_toast(f"✓ 已保留 {valid} 个历史附件引用（可直接编辑或回车重发）", 3.0)
+        elif valid > 0:
+            sess.show_toast(f"⚠ 历史消息中 {missing} 个附件已失效，仍保留 {valid} 个有效附件", 3.5)
+        else:
+            sess.show_toast(f"⚠ 历史消息中 {missing} 个附件文件已失效，请重新粘贴", 3.5)
+
     @kb.add("up")
     def _on_up(event) -> None:
         if sess.trace_overlay_open and sess.turn_history:
@@ -140,7 +151,10 @@ def build_keybindings(sess: Any) -> KeyBindings:
             sess.invalidate()
             return
         if buf.document.cursor_position_row == 0:
+            prev_t = buf.text
             buf.history_backward()
+            if buf.text != prev_t:
+                _notify_recalled_chips(buf.text)
         else:
             buf.cursor_up()
 
@@ -162,7 +176,10 @@ def build_keybindings(sess: Any) -> KeyBindings:
             sess.invalidate()
             return
         if buf.document.cursor_position_row >= buf.document.line_count - 1:
+            prev_t = buf.text
             buf.history_forward()
+            if buf.text != prev_t:
+                _notify_recalled_chips(buf.text)
         else:
             buf.cursor_down()
 

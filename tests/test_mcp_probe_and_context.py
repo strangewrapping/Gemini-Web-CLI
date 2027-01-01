@@ -533,3 +533,50 @@ def test_probe_healthz_retries_transient_timeout_and_hysteresis(monkeypatch):
     assert mcp_health._probe_healthz("http://127.0.0.1:51422", tr, force=False) is True
     tr["health_cache_ts"] = 0.0
     assert mcp_health._probe_healthz("http://127.0.0.1:51422", tr, force=False) is False
+
+
+def test_media_limit_10_and_persistent_paste_chip_registry(tmp_path):
+    from bridge.gemini_sse import parse_img_directives
+    from bridge.media_store import MAX_TURN_MEDIA_COUNT
+    from bridge.tui.clipboard import PasteManager
+
+    assert MAX_TURN_MEDIA_COUNT == 10
+
+    # 6 PNG images in one turn must all succeed (previously rejected at 5)
+    png_1x1 = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00"
+        b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    img_paths = []
+    for i in range(6):
+        p = tmp_path / f"shot_{i}.png"
+        p.write_bytes(png_1x1)
+        img_paths.append(p)
+
+    reg_path = tmp_path / "paste_reg.json"
+    pm1 = PasteManager(
+        client=None, base_url="http://127.0.0.1:18765", project_root=tmp_path,
+        show_toast=lambda *a: None, invalidate=lambda: None, registry_path=reg_path,
+    )
+    chips = [pm1.register_file_chip(p) for p in img_paths]
+    recalled_prompt = " ".join(chips) + " 帮我对比这6张图"
+    assert pm1.count_file_chips_in_text(recalled_prompt) == 6
+
+    # Simulate CLI restart: fresh PasteManager restores registry & counter from disk
+    pm2 = PasteManager(
+        client=None, base_url="http://127.0.0.1:18765", project_root=tmp_path,
+        show_toast=lambda *a: None, invalidate=lambda: None, registry_path=reg_path,
+    )
+    assert pm2.counter == 6
+    assert pm2.inspect_chips_in_text(recalled_prompt) == (6, 0)
+    expanded = pm2.expand_chips(recalled_prompt)
+    cleaned, images, errs = parse_img_directives(expanded)
+    assert not errs
+    assert len(images) == 6
+    assert "帮我对比这6张图" in cleaned
+
+    # Next paste after restart increments cleanly to #7 (no collision with #1..#6)
+    p7 = tmp_path / "shot_7.png"
+    p7.write_bytes(png_1x1)
+    assert pm2.register_file_chip(p7) == "[Image #7]"

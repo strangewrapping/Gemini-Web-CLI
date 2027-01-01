@@ -14,6 +14,7 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.layout import ConditionalContainer, Dimension, Float, FloatContainer, HSplit, Layout, VSplit, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.menus import CompletionsMenu
+from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import DynamicStyle
@@ -25,6 +26,45 @@ from .poller import start_background_threads
 from .session import TuiSession
 
 __all__ = ["TuiSession", "run_fullscreen_tui", "_ComposerBufferControl"]
+
+
+class _PasteChipLexer(Lexer):
+    """Highlight live bound [Image #N] / [File #N] / [Pasted text #N] chips inside the composer."""
+
+    def __init__(self, sess: TuiSession) -> None:
+        self._sess = sess
+
+    def lex_document(self, document):
+        lines = document.lines
+        registry = self._sess.paste.registry
+        chip_style = f"bold {self._sess.cli_mod.theme_colors()['cyan']}"
+
+        def get_line(lineno: int):
+            line = lines[lineno] if 0 <= lineno < len(lines) else ""
+            if not line or not registry or "[" not in line:
+                return [("", line)]
+            out = []
+            pos = 0
+            n = len(line)
+            while pos < n:
+                idx = line.find("[", pos)
+                if idx == -1:
+                    out.append(("", line[pos:]))
+                    break
+                if idx > pos:
+                    out.append(("", line[pos:idx]))
+                end = line.find("]", idx + 1)
+                if end != -1:
+                    cand = line[idx : end + 1]
+                    if cand in registry:
+                        out.append((chip_style, cand))
+                        pos = end + 1
+                        continue
+                out.append(("", "["))
+                pos = idx + 1
+            return out or [("", line)]
+
+        return get_line
 
 
 class _ComposerBufferControl(BufferControl):
@@ -68,6 +108,7 @@ def run_fullscreen_tui(cli_mod: Any, client: httpx.Client, base_url: str, token:
     composer_input = Window(
         content=_ComposerBufferControl(
             buffer=input_buffer,
+            lexer=_PasteChipLexer(sess),
             focus_on_click=True,
             on_right_click=lambda: sess.paste.paste_into_composer(input_buffer),
         ),
