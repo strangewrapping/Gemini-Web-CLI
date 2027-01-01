@@ -76,7 +76,16 @@ from bridge.srv.lease import _is_lease_pid_alive, get_current_process_creation_t
 CONFIG_PATH = PROJECT_ROOT / "config.json"
 SECRETS_PATH = PROJECT_ROOT / "secrets.json"
 HISTORY_PATH = PROJECT_ROOT / "logs" / ".cli_history"
-CLI_SESSIONS_PATH = PROJECT_ROOT / "logs" / "cli_sessions.json"
+_INITIAL_CLI_SESSIONS_PATH = PROJECT_ROOT / "logs" / "cli_sessions.json"
+CLI_SESSIONS_PATH = _INITIAL_CLI_SESSIONS_PATH
+
+
+def _resolve_cli_sessions_path(sessions_path: Optional[Path] = None) -> Path:
+    if sessions_path is not None:
+        return sessions_path
+    if CLI_SESSIONS_PATH != _INITIAL_CLI_SESSIONS_PATH:
+        return CLI_SESSIONS_PATH
+    return PROJECT_ROOT / "logs" / "cli_sessions.json"
 
 if os.name == "nt":
     os.system("")
@@ -187,7 +196,7 @@ def stream_plain(client: httpx.Client, base_url: str, token: str, prompt: str, *
 
 
 def _load_live_cli_sessions(sessions_path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
-    path = sessions_path or CLI_SESSIONS_PATH
+    path = _resolve_cli_sessions_path(sessions_path)
     if not path.exists():
         return {}
     try:
@@ -210,7 +219,7 @@ def _load_live_cli_sessions(sessions_path: Optional[Path] = None) -> Dict[str, D
 
 
 def _save_cli_sessions(sessions: Dict[str, Dict[str, Any]], sessions_path: Optional[Path] = None) -> None:
-    path = sessions_path or CLI_SESSIONS_PATH
+    path = _resolve_cli_sessions_path(sessions_path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         if sessions:

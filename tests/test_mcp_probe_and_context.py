@@ -580,3 +580,62 @@ def test_media_limit_10_and_persistent_paste_chip_registry(tmp_path):
     p7 = tmp_path / "shot_7.png"
     p7.write_bytes(png_1x1)
     assert pm2.register_file_chip(p7) == "[Image #7]"
+
+
+def test_handoff_rejects_new_chat_staying_on_old_conv_id(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from bridge.srv.handoff import perform_handoff
+
+    monkeypatch.setattr(server, "HANDOFFS_DIR", tmp_path)
+    ext = SimpleNamespace(
+        client_id="ext_ho_guard", profile_id="default",
+        url="https://gemini.google.com/app/oldconv999",
+        active_model="Neon", thinking_level="", chat_mode="Task",
+    )
+    server.state.session.reset()
+    server.state.session.turn_count = 13
+
+    async def fake_send_req(_ext, payload, timeout_s=15.0):
+        if payload.get("type") == "EXTRACT_CONVERSATION":
+            return {"ok": True, "url": ext.url, "conversationId": "oldconv999", "title": "Old", "messages": [{"role": "user", "text": "hi"}]}
+        if payload.get("type") == "NEW_CHAT":
+            return {"type": "NEW_CHAT_DONE", "ok": True, "url": "https://gemini.google.com/app/oldconv999"}
+        return {"ok": True}
+
+    async def fake_exec(_ext, _prompt, _imgs, **_kw):
+        yield {"kind": "done", "final_text": "压缩摘要"}
+
+    monkeypatch.setattr(server.state, "send_ext_request", fake_send_req)
+    ok, msg, _path = asyncio.run(perform_handoff(server.state, ext, fake_exec))
+    assert ok is False
+    assert "oldconv999" in msg
+
+
+def test_paste_dedup_guard_and_multi_file_batch_paste(tmp_path, monkeypatch):
+    from prompt_toolkit.buffer import Buffer
+    from bridge.tui import clipboard as clip_mod
+
+    toasts: list[str] = []
+    pm = clip_mod.PasteManager(
+        client=None, base_url="http://127.0.0.1:18765", project_root=tmp_path,
+        show_toast=lambda m, _d=2.0: toasts.append(m), invalidate=lambda: None,
+        registry_path=tmp_path / "reg.json",
+    )
+    buf = Buffer()
+    img_a = b"\x89PNG\r\n\x1a\n" + b"A" * 64
+    img_b = b"\x89PNG\r\n\x1a\n" + b"B" * 64
+
+    monkeypatch.setattr(clip_mod, "clipboard_get_image_items", lambda: [(img_a, ".png", "a.png")])
+    pm.paste_into_composer(buf)
+    assert "[Image #1]" in buf.text
+
+    # Pasting identical bytes a second time is blocked with duplicate warning
+    pm.paste_into_composer(buf)
+    assert "[Image #2]" not in buf.text
+    assert any("完全相同" in t for t in toasts)
+
+    # Multi-file paste skips duplicate img_a and attaches distinct img_b
+    monkeypatch.setattr(clip_mod, "clipboard_get_image_items", lambda: [(img_a, ".png", "a.png"), (img_b, ".png", "b.png")])
+    pm.paste_into_composer(buf)
+    assert "[Image #2]" in buf.text
+    assert "[Image #3]" not in buf.text

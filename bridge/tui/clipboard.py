@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -180,10 +181,18 @@ def dib_to_png(dib: bytes) -> Optional[bytes]:
     return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
 
 
-def clipboard_get_image_bytes() -> Optional[Tuple[bytes, str, str]]:
-    """Read an image or copied file (PDF/DOCX/TXT/Image/Video) from the Windows clipboard."""
+def _png_dims_label(raw_bytes: bytes) -> str:
+    if len(raw_bytes) >= 24 and raw_bytes.startswith(b"\x89PNG\r\n\x1a\n") and raw_bytes[12:16] == b"IHDR":
+        w, h = struct.unpack_from(">II", raw_bytes, 16)
+        if 0 < w <= 32768 and 0 < h <= 32768:
+            return f"{w}×{h} · "
+    return ""
+
+
+def clipboard_get_image_items() -> List[Tuple[bytes, str, str]]:
+    """Read copied image(s) or multi-selected file(s) from the Windows clipboard."""
     if os.name != "nt":
-        return None
+        return []
     stamp = time.strftime("%Y%m%d_%H%M%S")
     rand = uuid.uuid4().hex[:6]
     try:
@@ -218,23 +227,31 @@ def clipboard_get_image_bytes() -> Optional[Tuple[bytes, str, str]]:
         has_bmp = bool(user32.IsClipboardFormatAvailable(CF_BITMAP))
 
         if not (has_hdrop or has_png or has_dibv5 or has_dib or has_bmp):
-            return None
+            return []
         for _ in range(6):
             if user32.OpenClipboard(None):
                 break
             time.sleep(0.025)
         else:
-            return None
+            return []
         try:
             if has_hdrop:
                 hdrop = user32.GetClipboardData(CF_HDROP)
-                if hdrop and shell32.DragQueryFileW(hdrop, 0xFFFFFFFF, None, 0) >= 1:
+                count = int(shell32.DragQueryFileW(hdrop, 0xFFFFFFFF, None, 0)) if hdrop else 0
+                if count >= 1:
+                    found: List[Tuple[bytes, str, str]] = []
                     buf = ctypes.create_unicode_buffer(1024)
-                    if shell32.DragQueryFileW(hdrop, 0, buf, 1024):
-                        p = Path(buf.value)
-                        ext = p.suffix.lower()
-                        if p.is_file() and ext in SUPPORTED_PASTE_FILE_EXTS:
-                            return p.read_bytes(), ext, p.name
+                    for idx in range(min(count, MAX_TURN_MEDIA_COUNT)):
+                        if shell32.DragQueryFileW(hdrop, idx, buf, 1024):
+                            p = Path(buf.value)
+                            ext = p.suffix.lower()
+                            if p.is_file() and ext in SUPPORTED_PASTE_FILE_EXTS:
+                                try:
+                                    found.append((p.read_bytes(), ext, p.name))
+                                except Exception:
+                                    pass
+                    if found:
+                        return found
 
             if has_png:
                 h = user32.GetClipboardData(cf_png)
@@ -248,7 +265,7 @@ def clipboard_get_image_bytes() -> Optional[Tuple[bytes, str, str]]:
                                 iend = raw.find(b"\x00\x00\x00\x00IEND\xaeB`\x82")
                                 if iend != -1:
                                     raw = raw[: iend + 12]
-                                return raw, ".png", f"clip_{stamp}_{rand}.png"
+                                return [(raw, ".png", f"clip_{stamp}_{rand}.png")]
                         finally:
                             kernel32.GlobalUnlock(h)
 
@@ -267,7 +284,7 @@ def clipboard_get_image_bytes() -> Optional[Tuple[bytes, str, str]]:
                         kernel32.GlobalUnlock(h)
                     png_bytes = dib_to_png(dib)
                     if png_bytes:
-                        return png_bytes, ".png", f"clip_{stamp}_{rand}.png"
+                        return [(png_bytes, ".png", f"clip_{stamp}_{rand}.png")]
         finally:
             user32.CloseClipboard()
 
@@ -287,15 +304,24 @@ def clipboard_get_image_bytes() -> Optional[Tuple[bytes, str, str]]:
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 if tmp_png.is_file() and tmp_png.stat().st_size > 0:
-                    return tmp_png.read_bytes(), ".png", f"clip_{stamp}_{rand}.png"
+                    return [(tmp_png.read_bytes(), ".png", f"clip_{stamp}_{rand}.png")]
             finally:
                 try:
                     tmp_png.unlink(missing_ok=True)
                 except Exception:
                     pass
     except Exception:
-        return None
-    return None
+        return []
+    return []
+
+
+def clipboard_get_image_bytes() -> Optional[Tuple[bytes, str, str]]:
+    """Read the first image or copied file from the Windows clipboard."""
+    items = clipboard_get_image_items()
+    return items[0] if items else None
+
+
+_DEFAULT_CLIPBOARD_GET_IMAGE_BYTES = clipboard_get_image_bytes
 
 
 _CHIP_TOKEN_RE = re.compile(r"\[(?:Image|PDF|Video|File|Pasted text) #(\d+)(?::[^\]]*| [^\]]*)?\]")
@@ -328,6 +354,7 @@ class PasteManager:
         self.counter = 0
         self.registry: Dict[str, Dict[str, str]] = {}
         self.last_collapsed: Dict[str, Any] = {"chip": "", "text": "", "ts": 0.0}
+        self._last_dup_warn: Dict[str, Any] = {"sha256": "", "ts": 0.0}
         self.last_paste_ts: float = 0.0
         self._load_registry()
 
@@ -350,7 +377,10 @@ class PasteManager:
                 p_str = str(meta.get("path") or "")
                 if not p_str or not Path(p_str).is_file():
                     continue
-                self.registry[chip] = {"kind": kind, "path": p_str}
+                entry: Dict[str, str] = {"kind": kind, "path": p_str}
+                if meta.get("sha256"):
+                    entry["sha256"] = str(meta["sha256"])
+                self.registry[chip] = entry
             elif kind == "text":
                 txt = str(meta.get("text") or "")
                 if not txt:
@@ -411,7 +441,28 @@ class PasteManager:
     def reset_last_collapsed(self) -> None:
         self.last_collapsed.update({"chip": "", "text": "", "ts": 0.0})
 
-    def register_file_chip(self, path: Path, display_name: str = "") -> str:
+    def find_duplicate_chip_in_text(self, text: str, sha256: str) -> Optional[str]:
+        if not text or not sha256 or "[" not in text:
+            return None
+        for m in _CHIP_TOKEN_RE.finditer(text):
+            chip = m.group(0)
+            meta = self.registry.get(chip)
+            if not meta or meta.get("kind") not in {"image", "video", "file"}:
+                continue
+            existing_hash = meta.get("sha256")
+            if not existing_hash:
+                p_str = str(meta.get("path") or "")
+                if p_str and Path(p_str).is_file():
+                    try:
+                        existing_hash = hashlib.sha256(Path(p_str).read_bytes()).hexdigest()
+                        meta["sha256"] = existing_hash
+                    except Exception:
+                        existing_hash = ""
+            if existing_hash and existing_hash == sha256:
+                return chip
+        return None
+
+    def register_file_chip(self, path: Path, display_name: str = "", *, sha256: str = "") -> str:
         self.counter += 1
         ext = path.suffix.lower()
         name = display_name or path.name
@@ -424,11 +475,21 @@ class PasteManager:
             chip, kind = f"[Video #{self.counter}: {short_name}]", "video"
         else:
             chip, kind = f"[File #{self.counter}: {short_name}]", "file"
-        self.registry[chip] = {"kind": kind, "path": str(path)}
+        digest = sha256
+        if not digest and path.is_file():
+            try:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            except Exception:
+                digest = ""
+        entry: Dict[str, str] = {"kind": kind, "path": str(path)}
+        if digest:
+            entry["sha256"] = digest
+        self.registry[chip] = entry
         self._save_registry()
         return chip
 
-    def stage_and_register_file(self, raw_bytes: bytes, ext: str, filename: str) -> Optional[str]:
+    def stage_and_register_file(self, raw_bytes: bytes, ext: str, filename: str, *, sha256: str = "") -> Optional[str]:
+        digest = sha256 or hashlib.sha256(raw_bytes).hexdigest()
         mime = EXT_TO_IMAGE_MIME.get(ext.lower(), "application/octet-stream")
         saved_path: Optional[Path] = None
         try:
@@ -452,7 +513,7 @@ class PasteManager:
                 saved_path.write_bytes(raw_bytes)
             except Exception:
                 return None
-        return self.register_file_chip(saved_path, display_name=filename)
+        return self.register_file_chip(saved_path, display_name=filename, sha256=digest)
 
     @staticmethod
     def _detect_single_local_file(raw: str) -> Optional[Path]:
@@ -551,21 +612,66 @@ class PasteManager:
         if buf is None:
             return
         self.last_paste_ts = time.monotonic()
-        file_tuple = clipboard_get_image_bytes()
-        if file_tuple is not None:
-            if self.count_file_chips_in_text(buf.text) >= MAX_TURN_MEDIA_COUNT:
+        if clipboard_get_image_bytes is not _DEFAULT_CLIPBOARD_GET_IMAGE_BYTES:
+            single = clipboard_get_image_bytes()
+            items = [single] if single is not None else []
+        else:
+            items = clipboard_get_image_items()
+        if items:
+            cur_cnt = self.count_file_chips_in_text(buf.text)
+            if cur_cnt >= MAX_TURN_MEDIA_COUNT:
                 self._show_toast(f"⚠ 单轮最多 {MAX_TURN_MEDIA_COUNT} 个附件（当前输入框已满）", 3.2)
                 self._invalidate()
                 return
-            raw_bytes, ext, fname = file_tuple
-            chip = self.stage_and_register_file(raw_bytes, ext, fname)
-            if chip:
-                sep = " " if (buf.text and not buf.text.endswith((" ", "\n"))) else ""
-                buf.insert_text(f"{sep}{chip} ")
-                kb = max(1, len(raw_bytes) // 1024)
-                self._show_toast(f"✓ 已暂存并附加 {chip} ({kb} KB)", 2.6)
-                self._invalidate()
-                return
+            if len(items) == 1:
+                raw_bytes, ext, fname = items[0]
+                digest = hashlib.sha256(raw_bytes).hexdigest()
+                dup_chip = self.find_duplicate_chip_in_text(buf.text, digest)
+                now_ts = time.monotonic()
+                if dup_chip and not (
+                    self._last_dup_warn.get("sha256") == digest
+                    and (now_ts - float(self._last_dup_warn.get("ts") or 0.0)) <= 4.5
+                ):
+                    self._last_dup_warn = {"sha256": digest, "ts": now_ts}
+                    self._show_toast(
+                        f"⚠ 剪贴板图片与 {dup_chip} 完全相同（可能未成功复制新图；再按 Ctrl+V 可强制重复）",
+                        4.2,
+                    )
+                    self._invalidate()
+                    return
+                self._last_dup_warn = {"sha256": "", "ts": 0.0}
+                chip = self.stage_and_register_file(raw_bytes, ext, fname, sha256=digest)
+                if chip:
+                    sep = " " if (buf.text and not buf.text.endswith((" ", "\n"))) else ""
+                    buf.insert_text(f"{sep}{chip} ")
+                    kb = max(1, len(raw_bytes) // 1024)
+                    dims = _png_dims_label(raw_bytes)
+                    self._show_toast(f"✓ 已暂存并附加 {chip} ({dims}{kb} KB)", 2.8)
+                    self._invalidate()
+                    return
+            else:
+                added_chips: List[str] = []
+                skipped_dup = 0
+                remaining = MAX_TURN_MEDIA_COUNT - cur_cnt
+                for raw_bytes, ext, fname in items[:remaining]:
+                    digest = hashlib.sha256(raw_bytes).hexdigest()
+                    if self.find_duplicate_chip_in_text(buf.text, digest):
+                        skipped_dup += 1
+                        continue
+                    chip = self.stage_and_register_file(raw_bytes, ext, fname, sha256=digest)
+                    if chip:
+                        sep = " " if (buf.text and not buf.text.endswith((" ", "\n"))) else ""
+                        buf.insert_text(f"{sep}{chip} ")
+                        added_chips.append(chip)
+                if added_chips:
+                    extra = f"（已跳过 {skipped_dup} 个重复）" if skipped_dup else ""
+                    self._show_toast(f"✓ 已批量附加 {len(added_chips)} 个文件{extra}", 3.0)
+                    self._invalidate()
+                    return
+                if skipped_dup:
+                    self._show_toast(f"⚠ 选中的 {skipped_dup} 个文件均已在输入框中，已跳过重复", 3.2)
+                    self._invalidate()
+                    return
         pasted = clipboard_get()
         if pasted:
             self.handle_text_paste(buf, pasted)

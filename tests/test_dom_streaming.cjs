@@ -601,6 +601,40 @@ function testHiddenWindowChatModeAndThoughtExtraction(source) {
   assert.ok(!thought.includes('Gemini 说'), 'Chinese screen-reader heading Gemini 说 must be filtered out');
 }
 
+async function testOpenNewChatRequiresLandingAppPath(source) {
+  let fakeNow = 1000;
+  const FakeDate = { now: () => fakeNow };
+  const editor = makeElement('div');
+  editor.attrs['contenteditable'] = 'true';
+  const newChatBtn = makeElement('a');
+
+  const loc = { href: 'https://gemini.google.com/app/oldconv123', pathname: '/app/oldconv123' };
+  const context = {
+    chrome: { runtime: { onMessage: { addListener() {} }, sendMessage() { return Promise.resolve(); } } },
+    window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    document: {
+      documentElement: {},
+      querySelectorAll(sel) { return sel.includes('contenteditable') ? [editor] : []; },
+      querySelector(sel) { return sel.includes('new-chat-button') ? newChatBtn : null; },
+    },
+    location: loc,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    PointerEvent: function PointerEvent(t) { this.type = t; },
+    MouseEvent: function MouseEvent(t) { this.type = t; },
+    setTimeout: (fn, ms) => { fakeNow += Math.max(200, Number(ms) || 200); fn(); return 0; },
+    Date: FakeDate,
+    Promise,
+  };
+  vm.runInNewContext(source, context);
+  const stuckRes = await context.__GWB_DOM__.openNewChat();
+  assert.equal(stuckRes.ok, false, 'openNewChat MUST fail when location stays on /app/<old_id> even if userTurns === 0');
+
+  fakeNow = 1000;
+  newChatBtn.click = () => { loc.pathname = '/app'; loc.href = 'https://gemini.google.com/app'; };
+  const okRes = await context.__GWB_DOM__.openNewChat();
+  assert.equal(okRes.ok, true, 'openNewChat must succeed once location navigates to /app');
+}
+
 module.exports = {
   testSandboxEmptyCodeBlockDoesNotCloseOrSpillCode,
   testTaskModeSendButtonInvariantAndSingleFileInput,
@@ -609,6 +643,7 @@ module.exports = {
   testNestedFenceCodeBlockAndDeltaLineTailFallback,
   testHistoricalToolCardsExcludedFromCurrentTurnCount,
   testHiddenWindowChatModeAndThoughtExtraction,
+  testOpenNewChatRequiresLandingAppPath,
 };
 
 if (require.main === module) {
@@ -622,6 +657,7 @@ if (require.main === module) {
     testNestedFenceCodeBlockAndDeltaLineTailFallback(source);
     await testHistoricalToolCardsExcludedFromCurrentTurnCount(source);
     testHiddenWindowChatModeAndThoughtExtraction(source);
+    await testOpenNewChatRequiresLandingAppPath(source);
   })().catch((err) => {
     console.error(err);
     process.exit(1);

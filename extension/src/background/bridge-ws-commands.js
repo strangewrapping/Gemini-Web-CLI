@@ -141,18 +141,25 @@
         const resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_UPLOAD_ONLY', payload: msg });
         W.wsSend({ type: 'UPLOAD_RESULT', requestId: msg.requestId || null, ok: !!(resp && resp.ok), error: (resp && resp.error) || '' });
       } else if (type === 'NEW_CHAT') {
+        const isLandingUrl = function (u) {
+          return /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app\/?(?:[?#]|$)/i.test(String(u || ''));
+        };
         let resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_NEW_CHAT', payload: msg });
-        if (!resp || !resp.ok) {
+        if (!resp || !resp.ok || !isLandingUrl(resp.url)) {
+          resp = { ok: false, url: (resp && resp.url) || tab.url || '', error: (resp && resp.error) || 'Not on /app landing page.' };
           try {
             await chrome.tabs.update(tab.id, { url: 'https://gemini.google.com/app' });
             await W.waitForTabComplete(tab.id, 20000);
             const deadline = Date.now() + 20000;
             while (Date.now() < deadline) {
               const current = await chrome.tabs.get(tab.id);
-              if (/^https:\/\/gemini\.google\.com\/app\/?(?:[?#]|$)/i.test(current.url || '')) {
+              if (isLandingUrl(current.url)) {
                 try {
                   const status = await W.ensureContentScriptAndSend(current, { type: 'BRIDGE_DOM_STATUS' });
-                  if (status && status.editorReady && status.userTurns === 0) { resp = { ok: true, url: current.url }; break; }
+                  if (status && status.editorReady && status.userTurns === 0 && isLandingUrl(status.url || current.url)) {
+                    resp = { ok: true, url: status.url || current.url };
+                    break;
+                  }
                 } catch (e) {}
               }
               await new Promise(function (r) { setTimeout(r, 400); });
@@ -162,21 +169,24 @@
         let newActiveModel = '';
         let newThinkingLevel = '';
         let newChatMode = '';
+        let finalUrl = (resp && resp.url) || tab.url || '';
         if (resp && resp.ok) {
           try {
             const stNow = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_DOM_STATUS' });
             if (stNow && stNow.ok) {
+              if (stNow.url) finalUrl = stNow.url;
               if (stNow.activeModel) { newActiveModel = stNow.activeModel; info.activeModel = stNow.activeModel; }
               if (stNow.thinkingLevel !== undefined) { newThinkingLevel = stNow.thinkingLevel; info.thinkingLevel = stNow.thinkingLevel; }
               if (stNow.chatMode) { newChatMode = stNow.chatMode; info.chatMode = stNow.chatMode; }
             }
           } catch (e) {}
         }
+        const okFinal = !!(resp && resp.ok && isLandingUrl(finalUrl));
         W.wsSend({
-          type: 'NEW_CHAT_DONE', requestId: msg.requestId || null, tabId: tab.id, ok: !!(resp && resp.ok),
-          url: (resp && resp.url) || tab.url || '',
+          type: 'NEW_CHAT_DONE', requestId: msg.requestId || null, tabId: tab.id, ok: okFinal,
+          url: finalUrl,
           activeModel: newActiveModel, thinkingLevel: newThinkingLevel, chatMode: newChatMode,
-          error: (resp && resp.error) || ''
+          error: okFinal ? '' : ((resp && resp.error) || ('NEW_CHAT did not land on /app (' + finalUrl + ')'))
         });
       } else if (type === 'LIST_MODELS') {
         const resp = await W.ensureContentScriptAndSend(tab, { type: 'BRIDGE_LIST_MODELS', payload: msg });
