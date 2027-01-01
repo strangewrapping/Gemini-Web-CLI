@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
+import re
 import struct
 import subprocess
 import tempfile
@@ -17,7 +19,7 @@ import httpx
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
 
-from bridge.media_store import EXT_TO_MIME, SUPPORTED_IMAGE_EXTS
+from bridge.media_store import EXT_TO_MIME, MAX_TURN_MEDIA_COUNT, SUPPORTED_IMAGE_EXTS
 
 CF_BITMAP = 2
 CF_DIB = 8
@@ -296,8 +298,12 @@ def clipboard_get_image_bytes() -> Optional[Tuple[bytes, str, str]]:
     return None
 
 
+_CHIP_TOKEN_RE = re.compile(r"\[(?:Image|PDF|Video|File|Pasted text) #(\d+)(?::[^\]]*| [^\]]*)?\]")
+_MAX_PERSISTED_CHIPS = 120
+
+
 class PasteManager:
-    """Stages pasted images/files/long text as compact chips and expands them on submit."""
+    """Stages pasted images/files/long text as persistent chips and expands them on submit."""
 
     def __init__(
         self,
@@ -307,16 +313,100 @@ class PasteManager:
         project_root: Path,
         show_toast: Callable[[str, float], None],
         invalidate: Callable[[], None],
+        registry_path: Optional[Path] = None,
     ) -> None:
         self._client = client
         self._base_url = base_url
         self._project_root = project_root
         self._show_toast = show_toast
         self._invalidate = invalidate
+        self._registry_path: Optional[Path] = (
+            registry_path
+            if registry_path is not None
+            else (None if os.environ.get("PYTEST_CURRENT_TEST") else (project_root / "logs" / ".paste_registry.json"))
+        )
         self.counter = 0
         self.registry: Dict[str, Dict[str, str]] = {}
         self.last_collapsed: Dict[str, Any] = {"chip": "", "text": "", "ts": 0.0}
         self.last_paste_ts: float = 0.0
+        self._load_registry()
+
+    def _load_registry(self) -> None:
+        if self._registry_path is None or not self._registry_path.is_file():
+            return
+        try:
+            raw = json.loads(self._registry_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(raw, dict):
+            return
+        items = raw.get("registry") if isinstance(raw.get("registry"), dict) else {}
+        max_num = int(raw.get("counter") or 0)
+        for chip, meta in items.items():
+            if not isinstance(chip, str) or not isinstance(meta, dict):
+                continue
+            kind = str(meta.get("kind") or "")
+            if kind in {"image", "video", "file"}:
+                p_str = str(meta.get("path") or "")
+                if not p_str or not Path(p_str).is_file():
+                    continue
+                self.registry[chip] = {"kind": kind, "path": p_str}
+            elif kind == "text":
+                txt = str(meta.get("text") or "")
+                if not txt:
+                    continue
+                self.registry[chip] = {"kind": "text", "text": txt}
+            m = _CHIP_TOKEN_RE.fullmatch(chip)
+            if m:
+                max_num = max(max_num, int(m.group(1)))
+        self.counter = max(self.counter, max_num)
+
+    def _save_registry(self) -> None:
+        if self._registry_path is None:
+            return
+        try:
+            if len(self.registry) > _MAX_PERSISTED_CHIPS:
+                keep_keys = list(self.registry.keys())[-_MAX_PERSISTED_CHIPS:]
+                self.registry = {k: self.registry[k] for k in keep_keys}
+            self._registry_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {"counter": self.counter, "registry": self.registry}
+            self._registry_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+    def count_file_chips_in_text(self, text: str) -> int:
+        if not text or "[" not in text:
+            return 0
+        total = 0
+        for m in _CHIP_TOKEN_RE.finditer(text):
+            chip = m.group(0)
+            meta = self.registry.get(chip)
+            if meta and meta.get("kind") in {"image", "video", "file"}:
+                total += 1
+        return total
+
+    def inspect_chips_in_text(self, text: str) -> Tuple[int, int]:
+        """Return (valid_bound_chips, missing_or_unbound_chips) found in composer text."""
+        if not text or "[" not in text:
+            return 0, 0
+        valid = 0
+        missing = 0
+        for m in _CHIP_TOKEN_RE.finditer(text):
+            chip = m.group(0)
+            meta = self.registry.get(chip)
+            if not meta:
+                missing += 1
+            elif meta.get("kind") in {"image", "video", "file"}:
+                p_str = str(meta.get("path") or "")
+                if p_str and Path(p_str).is_file():
+                    valid += 1
+                else:
+                    missing += 1
+            elif meta.get("kind") == "text" and meta.get("text"):
+                valid += 1
+            else:
+                missing += 1
+        return valid, missing
 
     def reset_last_collapsed(self) -> None:
         self.last_collapsed.update({"chip": "", "text": "", "ts": 0.0})
@@ -335,6 +425,7 @@ class PasteManager:
         else:
             chip, kind = f"[File #{self.counter}: {short_name}]", "file"
         self.registry[chip] = {"kind": kind, "path": str(path)}
+        self._save_registry()
         return chip
 
     def stage_and_register_file(self, raw_bytes: bytes, ext: str, filename: str) -> Optional[str]:
@@ -388,6 +479,10 @@ class PasteManager:
 
         local_file = self._detect_single_local_file(norm)
         if local_file is not None:
+            if self.count_file_chips_in_text(buf.text) >= MAX_TURN_MEDIA_COUNT:
+                self._show_toast(f"⚠ 单轮最多 {MAX_TURN_MEDIA_COUNT} 个附件（当前输入框已满）", 3.2)
+                self._invalidate()
+                return
             try:
                 chip = self.stage_and_register_file(local_file.read_bytes(), local_file.suffix.lower(), local_file.name)
             except Exception:
@@ -423,6 +518,7 @@ class PasteManager:
                 else f"[Pasted text #{self.counter} {len(norm)} chars]"
             )
             self.registry[chip] = {"kind": "text", "text": norm}
+            self._save_registry()
             self.last_collapsed.update({"chip": chip, "text": norm, "ts": now_ts})
             sep = " " if (buf.text and not buf.text.endswith((" ", "\n"))) else ""
             buf.insert_text(f"{sep}{chip} ")
@@ -457,6 +553,10 @@ class PasteManager:
         self.last_paste_ts = time.monotonic()
         file_tuple = clipboard_get_image_bytes()
         if file_tuple is not None:
+            if self.count_file_chips_in_text(buf.text) >= MAX_TURN_MEDIA_COUNT:
+                self._show_toast(f"⚠ 单轮最多 {MAX_TURN_MEDIA_COUNT} 个附件（当前输入框已满）", 3.2)
+                self._invalidate()
+                return
             raw_bytes, ext, fname = file_tuple
             chip = self.stage_and_register_file(raw_bytes, ext, fname)
             if chip:
