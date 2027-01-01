@@ -155,7 +155,7 @@
     if (!container) return '';
     const parts = [];
     const seen = new Set();
-    const ignoreLabelRe = /^(show\s*thinking|hide\s*thinking|thinking|thinking\s*it\s*through\.{0,3}|thought\s*for\s*\d+|显示思考过程|隐藏思考过程|思考过程|已思考|gemini\s*said)$/i;
+    const ignoreLabelRe = /^(show\s*thinking|hide\s*thinking|thinking|thinking\s*it\s*through\.{0,3}|thought\s*for\s*\d+|显示思考过程|隐藏思考过程|思考过程|已思考|gemini\s*(?:said|[说說]))$/i;
     const pushLine = function (raw) {
       const txt = D.normText(raw);
       if (!txt || txt.length < 3 || txt.length > 320 || ignoreLabelRe.test(txt) || seen.has(txt)) return;
@@ -174,6 +174,7 @@
     const firstMsg = container.querySelector('message-content, .model-response-text, [data-model-response-turn-id]');
     for (const el of container.querySelectorAll('button, [role="button"], li, p, span, div')) {
       if (!D.isCssVisible(el)) continue;
+      if (el.closest && el.closest('.cdk-visually-hidden, .sr-only, .visually-hidden, [class*="visually-hidden"]')) continue;
       if (firstMsg && (el === firstMsg || firstMsg.contains(el) || el.contains(firstMsg))) continue;
       if (firstMsg && (el.compareDocumentPosition(firstMsg) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) continue;
       if (el.closest('remy-confirmation-card-v2, .response-footer, source-footnote, sources-carousel, .action-bar, .feedback, [data-testid="chat-response-action-bar"], [role="toolbar"]')) continue;

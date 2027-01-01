@@ -406,7 +406,7 @@ def test_restore_new_chat_preferences_restores_task_mode_and_hello_guards_task()
 def test_tui_rolling_thought_window_and_combined_lsm_detail():
     from bridge.tui.turn_ui import format_lsm_busy_detail, render_thought_milestone_lines
 
-    steps = ["Local Shell Mcp"] + [f"步骤 {i}" for i in range(1, 21)]
+    steps = ["Local Shell Mcp", "Gemini 说", "Gemini said"] + [f"步骤 {i}" for i in range(1, 21)]
     lines = render_thought_milestone_lines(
         steps, is_light=False, is_en=False, truncate_fn=lambda s, _n: s, max_visible=12
     )
@@ -414,7 +414,7 @@ def test_tui_rolling_thought_window_and_combined_lsm_detail():
     assert "已折叠前面 8 步" in lines[0]
     assert "步骤 9" in lines[1]
     assert "步骤 20" in lines[-1]
-    assert not any("Local Shell Mcp" in ln for ln in lines)
+    assert not any("Local Shell Mcp" in ln or "Gemini 说" in ln for ln in lines)
 
     assert format_lsm_busy_detail(32, "在主入口引入背包管理器") == "Local Shell Mcp #32 · 在主入口引入背包管理器"
     assert format_lsm_busy_detail(32, "Local Shell Mcp") == "Local Shell Mcp #32"
