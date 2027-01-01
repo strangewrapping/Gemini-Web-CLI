@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from typing import Optional, Tuple
 
-APP_VERSION = "1.5.35"
-MIN_EXTENSION_VERSION = "1.3.27"
+APP_VERSION = "1.5.36"
+MIN_EXTENSION_VERSION = "1.3.28"
 
 _SEMVER_PREFIX_RE = re.compile(r"^[vV]?\s*(\d+(?:\.\d+)*)")
 

@@ -560,11 +560,15 @@ function testHiddenWindowChatModeAndThoughtExtraction(source) {
   chatBtn.closest = (sel) => (sel.includes('button') ? chatBtn : null);
 
   const resp = makeElement('model-response');
+  const srOnly = makeElement('div');
+  srOnly.textContent = 'Gemini 说';
+  srOnly.parentElement = resp;
+  srOnly.getBoundingClientRect = zeroRect;
   const stepLine = makeElement('div');
   stepLine.textContent = '在主入口引入背包管理器与新DOM引用';
   stepLine.parentElement = resp;
   stepLine.getBoundingClientRect = zeroRect;
-  resp.querySelectorAll = (sel) => (sel.includes('div') ? [stepLine] : []);
+  resp.querySelectorAll = (sel) => (sel.includes('div') ? [srOnly, stepLine] : []);
   resp.querySelector = () => null;
 
   const context = {
@@ -594,6 +598,7 @@ function testHiddenWindowChatModeAndThoughtExtraction(source) {
 
   const thought = extractThinkingText(resp);
   assert.ok(thought.includes('在主入口引入背包管理器与新DOM引用'), 'hidden window must extract CSS-visible thought step lines');
+  assert.ok(!thought.includes('Gemini 说'), 'Chinese screen-reader heading Gemini 说 must be filtered out');
 }
 
 module.exports = {

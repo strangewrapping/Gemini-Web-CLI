@@ -24,7 +24,7 @@ _REFUSAL_RE = re.compile(
 
 
 _THOUGHT_NOISE_RE = re.compile(
-    r"^(?:正在连接|connecting to|connected to|local\s*shell\s*mcp)\b",
+    r"^(?:正在连接|connecting to|connected to|local\s*shell\s*mcp|gemini\s*(?:said|[说說]))\b",
     re.IGNORECASE,
 )
 
