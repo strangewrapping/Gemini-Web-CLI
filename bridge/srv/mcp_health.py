@@ -67,6 +67,7 @@ def _tracker(state: Any) -> Dict[str, Any]:
             "health_cache_ts": 0.0,
             "health_cache_url": "",
             "health_cache_ok": False,
+            "health_fail_streak": 0,
             "tunnel_cache_ts": 0.0,
             "tunnel_cache_url": "",
             "tunnel_cache_ok": None,
@@ -131,13 +132,26 @@ def _probe_healthz(local_url: str, tr: Dict[str, Any], *, force: bool = False) -
     if not force and tr["health_cache_url"] == url and (now - float(tr["health_cache_ts"])) < _HEALTH_CACHE_TTL_S:
         return bool(tr["health_cache_ok"])
     ok = False
-    try:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        req = urllib.request.Request(url, method="GET")
-        with opener.open(req, timeout=0.6) as resp:
-            ok = int(getattr(resp, "status", 200)) == 200
-    except Exception:
-        ok = False
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, method="GET", headers={"Connection": "close"})
+            with opener.open(req, timeout=1.2) as resp:
+                ok = int(getattr(resp, "status", 200)) == 200
+            if ok:
+                break
+        except Exception:
+            ok = False
+        if attempt == 0:
+            time.sleep(0.12)
+    prev_ok = bool(tr.get("health_cache_ok")) and tr.get("health_cache_url") == url
+    if ok:
+        tr["health_fail_streak"] = 0
+    else:
+        tr["health_fail_streak"] = int(tr.get("health_fail_streak") or 0) + 1
+        if not force and prev_ok and tr["health_fail_streak"] < 2:
+            tr["health_cache_ts"] = now
+            return True
     tr["health_cache_ts"] = now
     tr["health_cache_url"] = url
     tr["health_cache_ok"] = ok

@@ -352,7 +352,17 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                 console.print(t("cli.stream.aborted"))
                 sess.writer.flush()
             return 130, "".join(answer_chunks)
-        console.print(f"\n[bold #ef4444]Bridge connection error:[/] {exc}")
+        err_txt = str(exc)
+        is_drop = isinstance(exc, (ConnectionResetError, httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError)) or "10054" in err_txt
+        if is_drop:
+            if get_language() == "en":
+                console.print(f"\n[bold #ef4444]Local bridge disconnected:[/] {err_txt}")
+                console.print("[#94a3b8]  (Bridge daemon may have exited/restarted; run /browser start if needed and /resume 1 to rejoin.)[/]")
+            else:
+                console.print(f"\n[bold #ef4444]本地桥接连接已断开:[/] {err_txt}")
+                console.print("[#94a3b8]  （后台桥接服务可能已重启或退出；若任务在网页端仍在运行，恢复后可用 /resume 1 接回。）[/]")
+        else:
+            console.print(f"\n[bold #ef4444]Bridge connection error:[/] {err_txt}")
         sess.writer.flush()
         return 1, ""
     finally:

@@ -273,7 +273,7 @@ def handle_lsm_command(
     live_line = ""
     if client is not None and base_url:
         try:
-            rm = client.get(f"{base_url}/api/mcp/status", params={"force": "true", "cwd": str(cwd)}, timeout=3.0)
+            rm = client.get(f"{base_url}/api/mcp/status", params={"force": "true", "cwd": str(cwd)}, timeout=6.0)
             if rm.status_code == 200:
                 m = (rm.json() or {}).get("mcp") or {}
                 sw_txt = "[bold #22c55e]已开启[/]" if m.get("enabled", True) else "[bold #94a3b8]已关闭[/]"

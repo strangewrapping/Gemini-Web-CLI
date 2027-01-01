@@ -16,6 +16,23 @@ from typing import Any, Optional
 logger = logging.getLogger("gemini_bridge")
 
 
+def get_current_process_creation_time_100ns() -> Optional[int]:
+    """Return Windows FILETIME creation timestamp (100ns ticks) for current process, or None on POSIX."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        c_time, e_time, k_time, u_time = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+        if kernel32.GetProcessTimes(kernel32.GetCurrentProcess(), ctypes.byref(c_time), ctypes.byref(e_time), ctypes.byref(k_time), ctypes.byref(u_time)):
+            return (int(c_time.dwHighDateTime) << 32) | int(c_time.dwLowDateTime)
+    except Exception:
+        pass
+    return None
+
+
 def _is_lease_pid_alive(pid: int, expected_creation_time_100ns: Optional[int] = None) -> bool:
     try:
         pid_int = int(pid)

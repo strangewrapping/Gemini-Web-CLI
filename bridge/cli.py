@@ -71,10 +71,12 @@ from bridge.cli_theme import (
 )
 from bridge.features import APP_VERSION, expand_prompt_mentions
 from bridge.i18n import t
+from bridge.srv.lease import _is_lease_pid_alive, get_current_process_creation_time_100ns
 
 CONFIG_PATH = PROJECT_ROOT / "config.json"
 SECRETS_PATH = PROJECT_ROOT / "secrets.json"
 HISTORY_PATH = PROJECT_ROOT / "logs" / ".cli_history"
+CLI_SESSIONS_PATH = PROJECT_ROOT / "logs" / "cli_sessions.json"
 
 if os.name == "nt":
     os.system("")
@@ -184,12 +186,65 @@ def stream_plain(client: httpx.Client, base_url: str, token: str, prompt: str, *
         return 1
 
 
+def _load_live_cli_sessions(sessions_path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
+    path = sessions_path or CLI_SESSIONS_PATH
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    live: Dict[str, Dict[str, Any]] = {}
+    for k, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            ep = int(entry.get("pid") or k)
+        except Exception:
+            continue
+        if ep > 0 and _is_lease_pid_alive(ep, entry.get("creation_time_100ns")):
+            live[str(ep)] = {"pid": ep, "creation_time_100ns": entry.get("creation_time_100ns"), "started_at": entry.get("started_at")}
+    return live
+
+
+def _save_cli_sessions(sessions: Dict[str, Dict[str, Any]], sessions_path: Optional[Path] = None) -> None:
+    path = sessions_path or CLI_SESSIONS_PATH
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if sessions:
+            path.write_text(json.dumps(sessions, ensure_ascii=False), encoding="utf-8")
+        elif path.exists():
+            path.unlink()
+    except Exception:
+        pass
+
+
+def register_cli_session(pid: Optional[int] = None, creation_time_100ns: Optional[int] = None, *, sessions_path: Optional[Path] = None) -> None:
+    my_pid = int(os.getpid() if pid is None else pid)
+    ctime = get_current_process_creation_time_100ns() if (pid is None and creation_time_100ns is None) else creation_time_100ns
+    sessions = _load_live_cli_sessions(sessions_path)
+    sessions[str(my_pid)] = {"pid": my_pid, "creation_time_100ns": ctime, "started_at": time.time()}
+    _save_cli_sessions(sessions, sessions_path)
+
+
+def unregister_cli_session_and_has_others(pid: Optional[int] = None, *, sessions_path: Optional[Path] = None) -> bool:
+    my_pid = int(os.getpid() if pid is None else pid)
+    sessions = _load_live_cli_sessions(sessions_path)
+    sessions.pop(str(my_pid), None)
+    _save_cli_sessions(sessions, sessions_path)
+    return bool(sessions)
+
+
 def shutdown_all_processes() -> None:
-    """Stop bridge daemon and dedicated Gemini browser processes when CLI exits."""
+    """Stop bridge daemon and dedicated Gemini browser processes when the LAST CLI exits."""
     global _SHUTDOWN_DONE
     if _SHUTDOWN_DONE:
         return
     _SHUTDOWN_DONE = True
+    if unregister_cli_session_and_has_others():
+        return
     if sys.platform == "darwin":
         stop_script = PROJECT_ROOT / "scripts" / "mac" / "stop-all.sh"
         if stop_script.exists():
@@ -220,6 +275,7 @@ def shutdown_all_processes() -> None:
 
 def install_close_hook() -> None:
     global _CTRL_HANDLER_REF
+    register_cli_session()
     atexit.register(shutdown_all_processes)
     if os.name == "nt":
         try:
