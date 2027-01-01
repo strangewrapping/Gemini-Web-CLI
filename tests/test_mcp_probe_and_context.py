@@ -469,3 +469,67 @@ def test_context_window_presets_config_and_slash_subcmd(monkeypatch):
     status_chunk = asyncio.run(slash_handlers.handle_handoff_config_subcmd(server.state, "status", "gemini-web"))
     status_txt = status_chunk["candidates"][0]["content"]["parts"][0]["text"]
     assert "1M" in status_txt and "/compact window" in status_txt
+
+
+def test_multi_cli_shutdown_guard_skips_stop_when_other_cli_alive(tmp_path, monkeypatch):
+    from bridge import cli as cli_mod
+
+    sess_file = tmp_path / "cli_sessions.json"
+    monkeypatch.setattr(cli_mod, "CLI_SESSIONS_PATH", sess_file)
+    alive_pids = {1001, 2002}
+    monkeypatch.setattr(cli_mod, "_is_lease_pid_alive", lambda pid, _ct=None: int(pid) in alive_pids)
+
+    cli_mod.register_cli_session(pid=1001, creation_time_100ns=111)
+    cli_mod.register_cli_session(pid=2002, creation_time_100ns=222)
+
+    # Closing extra CLI 2002 while 1001 is still alive -> has_others is True
+    assert cli_mod.unregister_cli_session_and_has_others(pid=2002) is True
+    assert sess_file.exists()
+
+    # Closing last live CLI 1001 -> has_others is False and registry file removed
+    assert cli_mod.unregister_cli_session_and_has_others(pid=1001) is False
+    assert not sess_file.exists()
+
+
+def test_probe_healthz_retries_transient_timeout_and_hysteresis(monkeypatch):
+    import urllib.request
+    from bridge.srv import mcp_health
+
+    calls = {"n": 0, "mode": "flaky_once"}
+
+    class FakeResp:
+        status = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    class FakeOpener:
+        def open(self, req, timeout=1.2):
+            calls["n"] += 1
+            if calls["mode"] == "flaky_once" and calls["n"] == 1:
+                raise TimeoutError("brief loopback stall")
+            if calls["mode"] == "always_fail":
+                raise TimeoutError("down")
+            return FakeResp()
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **kw: FakeOpener())
+    monkeypatch.setattr(mcp_health.time, "sleep", lambda _s: None)
+
+    tr = {
+        "health_cache_ts": 0.0,
+        "health_cache_url": "",
+        "health_cache_ok": False,
+        "health_fail_streak": 0,
+    }
+    # 1) Transient first-attempt timeout recovers on immediate retry
+    assert mcp_health._probe_healthz("http://127.0.0.1:51422", tr, force=True) is True
+    assert calls["n"] == 2
+    assert tr["health_cache_ok"] is True
+
+    # 2) While previously healthy, one soft-probe miss does not flip offline; second consecutive miss does
+    calls["mode"] = "always_fail"
+    tr["health_cache_ts"] = 0.0
+    assert mcp_health._probe_healthz("http://127.0.0.1:51422", tr, force=False) is True
+    tr["health_cache_ts"] = 0.0
+    assert mcp_health._probe_healthz("http://127.0.0.1:51422", tr, force=False) is False

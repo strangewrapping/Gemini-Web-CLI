@@ -25,7 +25,8 @@ from .mcp_health import clear_web_mcp_probe, get_mcp_link_status, probe_mcp_web_
 def register_session_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
     @app.get("/api/mcp/status")
     async def api_mcp_status(force: bool = False, cwd: str = "") -> JSONResponse:
-        return JSONResponse({"ok": True, "mcp": get_mcp_link_status(state, probe_http=True, force_probe=force, cli_cwd=cwd)})
+        mcp_st = await asyncio.to_thread(get_mcp_link_status, state, probe_http=True, force_probe=force, cli_cwd=cwd)
+        return JSONResponse({"ok": True, "mcp": mcp_st})
 
     @app.post("/api/mcp/probe")
     async def api_mcp_probe(request: Request) -> JSONResponse:
