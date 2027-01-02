@@ -20,3 +20,11 @@ def test_dom_streaming_upload_and_sliding_timeout():
         pytest.skip("Node.js is not on PATH")
     script = Path(__file__).with_name("test_dom_streaming.cjs")
     subprocess.run([node, str(script)], check=True, timeout=20)
+
+
+def test_dom_submit_ack_state_machine():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not on PATH")
+    script = Path(__file__).with_name("test_dom_submit_ack.cjs")
+    subprocess.run([node, str(script)], check=True, timeout=20)
