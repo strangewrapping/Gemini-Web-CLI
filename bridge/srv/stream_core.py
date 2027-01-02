@@ -4,14 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 import logging
 import sys
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional, Set, Tuple
 
 from bridge.constants import DEFAULT_HARD_WARN_TOKENS
 from bridge.gemini_sse import build_gemini_chunk, estimate_tokens, extract_latest_user_turn, parse_slash_directive
 
+from .auto_vision import (
+    AUTO_VISION_PROMPT_MARKER,
+    AUTO_VISION_PROTOCOL_PROMPT,
+    build_vision_followup_prompt,
+    extract_view_image_requests,
+    get_auto_vision_policy,
+    resolve_and_load_vision_images,
+    should_inject_vision_protocol,
+)
 from .config_helpers import _extract_conv_id
 from .formatters import context_guard_footer
 from .handoff import _build_preview_from_messages, perform_handoff, restore_new_chat_preferences
@@ -58,6 +68,17 @@ def _get_exec_turn(state: Any):
     srv = sys.modules.get("bridge.server")
     fn = getattr(srv, "execute_web_turn", None) if srv is not None else None
     return fn if callable(fn) else functools.partial(_raw_exec_turn, state)
+
+
+def _supports_kwarg(fn: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for p in sig.parameters.values():
+        if p.kind == inspect.Parameter.VAR_KEYWORD or p.name == name:
+            return True
+    return False
 
 
 async def stream_turn_chunks(
@@ -275,14 +296,55 @@ async def stream_turn_chunks(
             and perm_now != "readonly"
             and (directive.command == "mcp" if mcp_mode_now == "manual" else True)
         )
+        vision_policy = get_auto_vision_policy(state)
+        vision_enabled = bool(
+            vision_policy["enabled"]
+            and directive.command not in {"raw", "web"}
+            and perm_now != "readonly"
+        )
+        injected_vision_protocol = False
+        if (
+            not ephemeral_req
+            and should_inject_vision_protocol(
+                state,
+                directive_cmd=directive.command,
+                is_mcp_on=mcp_on_now,
+                perm_mode=perm_now,
+            )
+            and AUTO_VISION_PROMPT_MARKER not in prompt_to_send
+        ):
+            prompt_to_send = f"{AUTO_VISION_PROTOCOL_PROMPT}\n\n{prompt_to_send}"
+            injected_vision_protocol = True
+
+        supports_vision_kw = _supports_kwarg(exec_turn, "auto_vision_enabled")
+        cur_prompt = prompt_to_send
+        cur_images = list(parsed.images)
         cur_apply_prefix = apply_prefix
-        for attempt in range(2):
-            retrying = False
+        mcp_retry_used = False
+        vision_hop = 0
+        vision_error_only_hops = 0
+        seen_vision_fps: Set[Tuple[str, int, int]] = set()
+        total_in_t = 0
+        total_out_t = 0
+        total_ctx_tools = 0
+        max_loop_iters = max(4, int(vision_policy["max_hops"]) + 3)
+
+        for _loop_idx in range(max_loop_iters):
+            continuing = False
             chip_fell_back = False
-            async for ev in exec_turn(
-                ext, prompt_to_send, parsed.images, apply_prefix=cur_apply_prefix, new_chat=False,
-                model_alias=model_alias, target_tab_id=pinned_tab_id, strict_target_tab=bool(ephemeral_req and pinned_tab_id),
-            ):
+            exec_kwargs: Dict[str, Any] = {
+                "apply_prefix": cur_apply_prefix,
+                "new_chat": False,
+                "model_alias": model_alias,
+                "target_tab_id": pinned_tab_id,
+                "strict_target_tab": bool(ephemeral_req and pinned_tab_id),
+            }
+            if supports_vision_kw:
+                exec_kwargs["auto_vision_enabled"] = vision_enabled
+                exec_kwargs["auto_vision_interrupt"] = bool(vision_policy["auto_interrupt"])
+                exec_kwargs["auto_vision_collect_window_s"] = float(vision_policy["collect_window_s"])
+
+            async for ev in exec_turn(ext, cur_prompt, cur_images, **exec_kwargs):
                 if ev["kind"] in {"tool_event", "bridge_notice", "media_output", "file_output"}:
                     if ev["kind"] == "bridge_notice" and isinstance(ev.get("event"), dict) and ev["event"].get("stage") == "chip_fallback":
                         chip_fell_back = True
@@ -301,6 +363,14 @@ async def stream_turn_chunks(
                 elif ev["kind"] == "done":
                     final_txt = str(ev.get("final_text") or "")
                     tool_cards = int(ev.get("tool_cards") or 0)
+                    in_t, out_t = int(ev.get("in_tokens") or 0), int(ev.get("out_tokens") or 0)
+                    ctx_tools = int(ev.get("context_tool_units") if ev.get("context_tool_units") is not None else (ev.get("tool_cards") or 0))
+                    total_in_t += in_t
+                    total_out_t += out_t
+                    total_ctx_tools += ctx_tools
+                    if injected_vision_protocol and hasattr(state.session, "vision_protocol_injected"):
+                        state.session.vision_protocol_injected = True
+
                     disconnected = is_mcp_disconnect_reply(final_txt, tool_cards)
                     if disconnected:
                         mcp_now = get_mcp_link_status(state, probe_http=True)
@@ -309,26 +379,92 @@ async def stream_turn_chunks(
                             yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auth_expired", "detail": "oauth_401"}}
                         else:
                             mark_mcp_disconnected(state, reason="reply_disconnected")
-                            if attempt == 0 and allow_auto_retry and mcp_now.get("state") not in {"offline", "auth_expired", "web_missing", "disabled"}:
+                            if (not mcp_retry_used) and allow_auto_retry and mcp_now.get("state") not in {"offline", "auth_expired", "web_missing", "disabled"}:
+                                mcp_retry_used = True
                                 yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auto_retry", "detail": "reply_disconnected"}}
                                 await asyncio.sleep(0.6)
                                 cur_apply_prefix = True
-                                retrying = True
+                                continuing = True
                                 break
                     elif tool_cards > 0 or (cur_apply_prefix and not chip_fell_back):
                         mark_mcp_warm(state, conv_id=str(ev.get("conversation_url") or ext.url or ""))
 
-                    in_t, out_t = int(ev.get("in_tokens") or 0), int(ev.get("out_tokens") or 0)
-                    ctx_tools = int(ev.get("context_tool_units") if ev.get("context_tool_units") is not None else (ev.get("tool_cards") or 0))
+                    if not disconnected and vision_enabled:
+                        vision_reqs = list(ev.get("vision_requests") or []) or extract_view_image_requests(final_txt)
+                        if vision_reqs:
+                            max_hops = int(vision_policy["max_hops"])
+                            if vision_hop >= max_hops:
+                                yield {
+                                    "bridgeEvent": {
+                                        "type": "AUTO_VISION",
+                                        "status": "hop_limit",
+                                        "hop": vision_hop,
+                                        "max_hops": max_hops,
+                                        "requested": vision_reqs,
+                                    }
+                                }
+                            else:
+                                vres = resolve_and_load_vision_images(
+                                    vision_reqs,
+                                    state=state,
+                                    cli_cwd=cli_cwd,
+                                    seen_fingerprints=seen_vision_fps,
+                                )
+                                if not vres.images and not vres.errors:
+                                    yield {
+                                        "bridgeEvent": {
+                                            "type": "AUTO_VISION",
+                                            "status": "all_duplicates",
+                                            "hop": vision_hop,
+                                            "max_hops": max_hops,
+                                            "skipped": vres.skipped_duplicates,
+                                        }
+                                    }
+                                elif not vres.images and vres.errors and vision_error_only_hops >= 1:
+                                    yield {
+                                        "bridgeEvent": {
+                                            "type": "AUTO_VISION",
+                                            "status": "error_limit",
+                                            "hop": vision_hop,
+                                            "max_hops": max_hops,
+                                            "errors": vres.errors,
+                                        }
+                                    }
+                                else:
+                                    if vres.images:
+                                        vision_error_only_hops = 0
+                                    else:
+                                        vision_error_only_hops += 1
+                                    vision_hop += 1
+                                    was_interrupted = bool(ev.get("vision_interrupted"))
+                                    yield {
+                                        "bridgeEvent": {
+                                            "type": "AUTO_VISION",
+                                            "status": "continuing",
+                                            "hop": vision_hop,
+                                            "max_hops": max_hops,
+                                            "interrupted": was_interrupted,
+                                            "attached": vres.attached_labels,
+                                            "skipped": vres.skipped_duplicates,
+                                            "errors": vres.errors,
+                                        }
+                                    }
+                                    cur_prompt = build_vision_followup_prompt(vres, hop=vision_hop, max_hops=max_hops)
+                                    cur_images = vres.images
+                                    cur_apply_prefix = _resolve_prefix_decision(state, None)[0]
+                                    await asyncio.sleep(0.45 if was_interrupted else 0.2)
+                                    continuing = True
+                                    break
+
                     cg_u = state.config.get("context_guard") or {}
                     t_per_u = int(cg_u.get("est_tokens_per_tool_card") or 2000)
-                    tool_tok = ctx_tools * t_per_u
+                    tool_tok = total_ctx_tools * t_per_u
                     usage_meta = {
-                        "promptTokenCount": in_t,
-                        "candidatesTokenCount": out_t,
-                        "toolCardCount": ctx_tools,
+                        "promptTokenCount": total_in_t,
+                        "candidatesTokenCount": total_out_t,
+                        "toolCardCount": total_ctx_tools,
                         "toolTokens": tool_tok,
-                        "totalTokenCount": in_t + out_t + tool_tok,
+                        "totalTokenCount": total_in_t + total_out_t + tool_tok,
                     }
                     await apply_post_turn_lifecycle(
                         state, ext, lifecycle_options=lifecycle_options, ephemeral_started_fresh=ephemeral_started_fresh,
@@ -358,5 +494,5 @@ async def stream_turn_chunks(
                         schedule_post_turn_usage_sync(state, ext)
                     yield build_gemini_chunk(context_guard_footer(state), finish_reason="STOP", usage_metadata=usage_meta, model_version=model_alias)
                     return
-            if not retrying:
+            if not continuing:
                 return

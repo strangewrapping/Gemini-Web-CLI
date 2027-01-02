@@ -15,6 +15,7 @@ from bridge.constants import (
 from bridge.gemini_sse import build_gemini_chunk, estimate_tokens
 from bridge.i18n import get_language, t
 
+from .auto_vision import get_auto_vision_policy
 from .config_helpers import persist_config as save_config
 from .formatters import format_status_markdown, format_usage_markdown
 from .handoff import _fetch_conversation_preview
@@ -31,7 +32,7 @@ async def handle_prelock_slash(
 ) -> Optional[AsyncGenerator[Dict[str, Any], None]]:
     """Return an async generator if directive is handled without acquiring turn_lock, else None."""
     cmd = directive.command
-    if cmd not in {"status", "context", "usage", "model", "think", "mode", "history"}:
+    if cmd not in {"status", "context", "usage", "model", "think", "mode", "history", "vision"}:
         return None
 
     async def _gen():
@@ -58,6 +59,11 @@ async def handle_prelock_slash(
                 "- **快捷操作**: `/compact` 立即压缩并开新会话 · `/clear` 清空开新对话 · `/resume` 切历史"
             )
             yield build_gemini_chunk(md, finish_reason="STOP", model_version=model_alias)
+            return
+
+        if cmd == "vision":
+            async for ch in _handle_vision(state, directive.arg.strip(), model_alias):
+                yield ch
             return
 
         ext: Optional[ExtensionConnection] = state.get_active_extension()
@@ -341,3 +347,63 @@ async def handle_handoff_config_subcmd(state: Any, arg_str: str, model_alias: st
     save_config(state.config)
     await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
     return build_gemini_chunk(f"已{'开启' if flag else '关闭'} **{label_zh}**。", finish_reason="STOP", model_version=model_alias)
+
+
+async def _handle_vision(state: Any, arg: str, model_alias: str):
+    """Handle /vision [status|on|off|interrupt on|off|hops <1-8>]."""
+    pol = get_auto_vision_policy(state)
+    av_cfg = state.config.setdefault("auto_vision", dict(pol))
+    parts = [p for p in arg.split() if p]
+    sub = parts[0].lower() if parts else "status"
+
+    if sub in {"status", "info"}:
+        extra_str = ", ".join(f"`{r}`" for r in pol["extra_roots"]) if pol["extra_roots"] else "仅当前工作区 + `media/`"
+        md = (
+            "### Auto-Vision 自动看图续跑 (`/vision`)\n"
+            f"- **总开关**: `{'开启' if pol['enabled'] else '关闭'}`（`/vision on|off`）\n"
+            f"- **流式自动中断**: `{'开启' if pol['auto_interrupt'] else '关闭'}`（聚合等待 `{pol['collect_window_s']}s`，未停则自动点击 Stop 并贴图续跑，`/vision interrupt on|off`）\n"
+            f"- **单轮最大连续看图**: `{pol['max_hops']}` 轮（`/vision hops <1-8>`）\n"
+            f"- **允许读取目录**: {extra_str}\n"
+            "- **模型触发协议**: 模型单独成行输出 `[[VIEW_IMAGE: 相对或绝对路径.png]]` 即可自动贴图并继续会话"
+        )
+        yield build_gemini_chunk(md, finish_reason="STOP", model_version=model_alias)
+        return
+
+    if sub in {"on", "off", "true", "false", "1", "0"}:
+        flag = sub in {"on", "true", "1"}
+        av_cfg["enabled"] = flag
+        save_config(state.config)
+        await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+        yield build_gemini_chunk(f"已{'开启' if flag else '关闭'} **Auto-Vision 自动看图续跑**。", finish_reason="STOP", model_version=model_alias)
+        return
+
+    if sub == "interrupt":
+        val = parts[1].lower() if len(parts) >= 2 else ""
+        if val not in {"on", "off", "true", "false", "1", "0"}:
+            yield build_gemini_chunk("用法: `/vision interrupt on` 或 `/vision interrupt off`", finish_reason="STOP", model_version=model_alias)
+            return
+        flag = val in {"on", "true", "1"}
+        av_cfg["auto_interrupt"] = flag
+        save_config(state.config)
+        await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+        yield build_gemini_chunk(f"已{'开启' if flag else '关闭'} **Auto-Vision 流式自动中断**。", finish_reason="STOP", model_version=model_alias)
+        return
+
+    if sub == "hops":
+        val = parts[1] if len(parts) >= 2 else ""
+        m_num = re.search(r"(\d+)", val)
+        if not m_num:
+            yield build_gemini_chunk("用法: `/vision hops <1-8>`", finish_reason="STOP", model_version=model_alias)
+            return
+        hops = max(1, min(8, int(m_num.group(1))))
+        av_cfg["max_hops"] = hops
+        save_config(state.config)
+        await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+        yield build_gemini_chunk(f"已将单次任务最大自动看图续跑轮数设为 **`{hops}`**。", finish_reason="STOP", model_version=model_alias)
+        return
+
+    yield build_gemini_chunk(
+        "用法: `/vision [status|on|off|interrupt on|off|hops <1-8>]`",
+        finish_reason="STOP",
+        model_version=model_alias,
+    )

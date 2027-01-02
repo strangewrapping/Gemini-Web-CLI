@@ -89,6 +89,13 @@ def load_config(config_path: Optional[Path] = None, profiles_dir: Optional[Path]
             "auto_retry_on_disconnect": True,
         },
         "media": {"auto_open_image": False, "min_capture_px": 128},
+        "auto_vision": {
+            "enabled": True,
+            "auto_interrupt": True,
+            "max_hops": 3,
+            "collect_window_s": 1.2,
+            "extra_roots": [],
+        },
         "stream": {"settle_ms": 1000, "turn_timeout_s": 600},
         "context_guard": {
             "soft_warn_turns": 30,

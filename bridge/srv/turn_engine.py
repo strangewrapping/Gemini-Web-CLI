@@ -13,6 +13,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from bridge.gemini_sse import estimate_tokens
 
+from .auto_vision import VisionStreamDetector
 from .config_helpers import _extract_conv_id
 from .mcp_health import count_lsm_tool_calls, is_mcp_enabled, record_web_mcp_probe, should_auto_attach_mcp
 from .state import ExtensionConnection
@@ -108,6 +109,9 @@ async def execute_web_turn(
     request_id: str = "",
     target_tab_id: Optional[int] = None,
     strict_target_tab: bool = False,
+    auto_vision_enabled: bool = False,
+    auto_vision_interrupt: bool = True,
+    auto_vision_collect_window_s: float = 1.2,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Send a prompt to Gemini Web via extension WS and yield typed events."""
     turn_id = "turn_" + uuid.uuid4().hex[:12]
@@ -159,6 +163,9 @@ async def execute_web_turn(
     cached_lsm_turn_calls = 0
     is_task_mode = (str(getattr(ext, "chat_mode", "") or "").strip().lower() == "task")
     saved_media_recs: List[Dict[str, Any]] = []
+    vision_detector = VisionStreamDetector() if auto_vision_enabled else None
+    vision_deadline: Optional[float] = None
+    vision_hard_deadline: Optional[float] = None
     srv = sys.modules.get("bridge.server")
     open_local_fn = getattr(srv, "open_local_path", None) if srv is not None else None
 
@@ -204,6 +211,67 @@ async def execute_web_turn(
             idle_remaining = (last_activity + timeout_s + slack_s) - now_m
             hard_remaining = hard_deadline - now_m
             remaining = min(idle_remaining, hard_remaining)
+            if auto_vision_interrupt and vision_detector is not None and vision_deadline is not None and now_m >= vision_deadline:
+                try:
+                    await state.send_ext_request(ext, {"type": "STOP_TURN"}, timeout_s=6.0)
+                except Exception:
+                    pass
+                drain_end = time.monotonic() + 1.0
+                while time.monotonic() < drain_end:
+                    try:
+                        d_ev = await asyncio.wait_for(q.get(), timeout=min(0.3, max(0.05, drain_end - time.monotonic())))
+                    except asyncio.TimeoutError:
+                        break
+                    d_type = d_ev.get("type")
+                    if d_type == "STREAM_DELTA" and d_ev.get("delta"):
+                        out_text_acc += str(d_ev["delta"])
+                        vision_detector.feed(str(d_ev["delta"]))
+                        _sync_live_context()
+                        yield {"kind": "delta", "text": d_ev["delta"]}
+                    elif d_type in {"TURN_DONE", "TURN_ERROR"}:
+                        if d_type == "TURN_DONE" and d_ev.get("finalText"):
+                            out_text_acc = str(d_ev["finalText"])
+                        break
+                lsm_calls_after = count_lsm_tool_calls()
+                lsm_turn_calls = (
+                    max(0, lsm_calls_after - lsm_calls_before)
+                    if lsm_calls_after >= lsm_calls_before
+                    else lsm_calls_after
+                )
+                thought_steps = len({ln.strip() for ln in thought_acc.splitlines() if ln.strip()})
+                mcp_tool_calls, context_tool_units = _compute_turn_context_units(
+                    live_tool_events, lsm_turn_calls, thought_steps, is_task_mode=is_task_mode
+                )
+                out_tokens = estimate_tokens(out_text_acc) + (estimate_tokens(thought_acc) if thought_acc.strip() else 0)
+                if count_in_session:
+                    state.session.clear_live_turn()
+                    state.session.turn_count += 1
+                    state.session.tool_card_count += context_tool_units
+                    state.session.est_input_tokens += in_tokens
+                    state.session.est_output_tokens += out_tokens
+                    state.session.last_error = ""
+                    state.record_usage_event(
+                        profile_id=ext.profile_id or state.active_profile_id(),
+                        model_label=ext.active_model or model_alias,
+                        tool_cards=context_tool_units, est_in=in_tokens, est_out=out_tokens,
+                    )
+                await state.broadcast_companion({"type": "STATE", "state": state.snapshot()})
+                yield {
+                    "kind": "done",
+                    "final_text": out_text_acc,
+                    "tool_cards": mcp_tool_calls,
+                    "context_tool_units": context_tool_units,
+                    "in_tokens": in_tokens,
+                    "out_tokens": out_tokens,
+                    "source_chips_count": 0,
+                    "conversation_url": ext.url or "",
+                    "turn_done_url": ext.url or "",
+                    "turn_done_tab_id": ext.tab_id,
+                    "saved_images": [],
+                    "vision_requests": vision_detector.finalize(out_text_acc),
+                    "vision_interrupted": True,
+                }
+                return
             if not awaiting_approval and remaining <= 0:
                 state.session.last_failed_prompt = prompt_text
                 if hard_remaining <= 0:
@@ -213,6 +281,8 @@ async def execute_web_turn(
                 return
             try:
                 wait_slice = 15.0 if awaiting_approval else min(remaining, 15.0)
+                if auto_vision_interrupt and vision_deadline is not None:
+                    wait_slice = min(wait_slice, max(0.05, vision_deadline - now_m))
                 ev = await asyncio.wait_for(q.get(), timeout=max(0.05, wait_slice))
             except asyncio.TimeoutError:
                 if ext.client_id not in state.extensions:
@@ -260,7 +330,18 @@ async def execute_web_turn(
             elif ev_type == "STREAM_DELTA":
                 awaiting_approval = False
                 if ev.get("delta"):
-                    out_text_acc += ev["delta"]
+                    delta_txt = str(ev["delta"])
+                    out_text_acc += delta_txt
+                    if vision_detector is not None:
+                        newly_v = vision_detector.feed(delta_txt)
+                        if newly_v:
+                            now_v = time.monotonic()
+                            collect_w = max(0.2, float(auto_vision_collect_window_s))
+                            if vision_deadline is None:
+                                vision_deadline = now_v + collect_w
+                                vision_hard_deadline = now_v + min(3.5, collect_w + 2.0)
+                            else:
+                                vision_deadline = min(vision_hard_deadline or (now_v + 1.0), now_v + 0.55)
                     _sync_live_context()
                     yield {"kind": "delta", "text": ev["delta"]}
             elif ev_type == "OUTPUT_IMAGES":
@@ -388,6 +469,8 @@ async def execute_web_turn(
                         {"path": str(r.get("path") or ""), "filename": str(r.get("filename") or ""), "mime_type": str(r.get("mime_type") or "image/png"), "file_url": str(r.get("file_url") or "")}
                         for r in saved_media_recs
                     ],
+                    "vision_requests": vision_detector.finalize(final_text) if vision_detector is not None else [],
+                    "vision_interrupted": False,
                 }
                 return
     finally:
