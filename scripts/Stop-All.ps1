@@ -1,11 +1,36 @@
-﻿# Gracefully stop the local bridge daemon AND close only the dedicated Gemini Bridge browser windows
+# Gracefully stop the local bridge daemon AND close only the dedicated Gemini Bridge browser windows
 # (strictly filters by <project-root>\profiles\; never touches your normal Chrome/Edge).
+# Skips automatically if another interactive `python -m bridge.cli` process is still running (pass -Force to override).
+
+param(
+    [switch]$Force,
+    [string]$ExcludePids = ""
+)
 
 $ErrorActionPreference = "SilentlyContinue"
 $Root = Split-Path -Parent $PSScriptRoot
 $ProfilesRoot = Join-Path $Root "profiles"
 
-& (Join-Path $Root "scripts\Stop-Bridge.ps1")
+if (-not $Force) {
+    $excludeSet = @{}
+    foreach ($tok in ($ExcludePids -split '[,\s]+' | Where-Object { $_ -match '^\d+$' })) {
+        $excludeSet[[int]$tok] = $true
+    }
+    $activeCliPids = @()
+    Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='python3.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+        $pidNum = [int]$_.ProcessId
+        $cmdLine = [string]$_.CommandLine
+        if (-not $excludeSet.ContainsKey($pidNum) -and $cmdLine -match '(^|\s)-m\s+bridge\.cli(\s|$)') {
+            $activeCliPids += $pidNum
+        }
+    }
+    if ($activeCliPids.Count -gt 0) {
+        Write-Host "[Stop-All] Skipped: active bridge.cli process(es) still running (PID: $($activeCliPids -join ', ')). Pass -Force to stop anyway." -ForegroundColor Yellow
+        exit 0
+    }
+}
+
+& (Join-Path $Root "scripts\Stop-Bridge.ps1") -Force
 
 # Hidden (SW_HIDE) Chromium/Edge windows have MainWindowHandle == 0, so
 # Process.CloseMainWindow() silently returns False and falls through to

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_version_synced_and_upstream_auto_updater_removed() -> None:
-    assert APP_VERSION == "1.5.38"
+    assert APP_VERSION == "1.5.39"
     assert not hasattr(updater_mod, "check_for_updates")
     assert not hasattr(updater_mod, "run_safe_update")
 
@@ -239,3 +239,26 @@ console.log('v144_node_probe OK');
         timeout=15,
     )
     assert res.returncode == 0, f"v144 node probe failed:\n{res.stdout}\n{res.stderr}"
+
+
+def test_stop_all_scripts_guard_active_cli_and_cli_passes_exclude_pids(tmp_path: Path, monkeypatch) -> None:
+    stop_all_ps1 = (ROOT / "scripts" / "Stop-All.ps1").read_text(encoding="utf-8")
+    stop_bridge_ps1 = (ROOT / "scripts" / "Stop-Bridge.ps1").read_text(encoding="utf-8")
+    stop_cmd = (ROOT / "一键停止全部.cmd").read_text(encoding="utf-8")
+    assert "$ExcludePids" in stop_all_ps1 and r"bridge\.cli" in stop_all_ps1
+    assert "$ExcludePids" in stop_bridge_ps1 and r"bridge\.cli" in stop_bridge_ps1
+    assert "-Force" in stop_cmd
+
+    fake_root = tmp_path / "repo"
+    fake_stop = fake_root / "scripts" / "Stop-All.ps1"
+    fake_stop.parent.mkdir(parents=True)
+    fake_stop.write_text("# noop\n", encoding="utf-8")
+    monkeypatch.setattr(cli_mod, "PROJECT_ROOT", fake_root)
+    monkeypatch.setattr(cli_mod, "_SHUTDOWN_DONE", False)
+    monkeypatch.setattr(cli_mod.sys, "platform", "win32")
+
+    seen_cmds: list[list[str]] = []
+    monkeypatch.setattr(cli_mod.subprocess, "run", lambda cmd, **_kw: seen_cmds.append(list(cmd)))
+    cli_mod.shutdown_all_processes()
+    assert len(seen_cmds) == 1
+    assert "-ExcludePids" in seen_cmds[0]

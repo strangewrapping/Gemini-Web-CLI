@@ -277,7 +277,11 @@ def shutdown_all_processes() -> None:
         kwargs: Dict[str, Any] = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "timeout": 6}
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(stop_script)], **kwargs)
+        exclude_pids = f"{os.getpid()},{os.getppid()}"
+        subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(stop_script), "-ExcludePids", exclude_pids],
+            **kwargs,
+        )
     except Exception:
         pass
 

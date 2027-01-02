@@ -1,3 +1,3 @@
 @echo off
 chcp 65001 >nul
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\Stop-All.ps1" %*
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\Stop-All.ps1" -Force %*
