@@ -281,7 +281,8 @@ async def stream_turn_chunks(
         await wait_dom_sync_idle(state, timeout_s=3.5)
         if auto_wake_reason:
             yield {"bridgeEvent": {"type": "TURN_STAGE", "stage": "mcp_auto_wake", "detail": auto_wake_reason}}
-        usage_meta = {"promptTokenCount": estimate_tokens(prompt_to_send), "candidatesTokenCount": 0, "totalTokenCount": estimate_tokens(prompt_to_send)}
+        init_in_tok = estimate_tokens(prompt_to_send) + len(parsed.images) * 1024
+        usage_meta = {"promptTokenCount": init_in_tok, "candidatesTokenCount": 0, "totalTokenCount": init_in_tok}
         mcp_cfg_now = state.resolve_prefix_settings() or {}
         mcp_mode_now = str(mcp_cfg_now.get("mode") or "smart").strip().lower()
         mcp_on_now = is_mcp_enabled(state)

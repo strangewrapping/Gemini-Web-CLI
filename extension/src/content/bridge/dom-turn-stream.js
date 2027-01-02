@@ -11,6 +11,12 @@
     const turnState = ctx.turnState;
     const beforeRespCount = ctx.beforeRespCount;
     const lastBeforeResp = ctx.lastBeforeResp;
+    const preExistingResponses = (ctx.preExistingResponses instanceof WeakSet) ? ctx.preExistingResponses : null;
+    const isFreshResponseNode = function (node) {
+      if (!node) return false;
+      if (preExistingResponses) return !preExistingResponses.has(node);
+      return node !== lastBeforeResp;
+    };
     const existingUserTurns = ctx.existingUserTurns;
     const settleMs = ctx.settleMs;
     const timeoutMs = ctx.timeoutMs;
@@ -73,17 +79,15 @@
         }
 
         const currentResps = D.getResponseContainers();
+        const newestResp = currentResps.length ? currentResps[currentResps.length - 1] : null;
         if (!targetResp || !targetResp.isConnected) {
-          if (currentResps.length > beforeRespCount || (currentResps.length && currentResps[currentResps.length - 1] !== lastBeforeResp)) {
-            targetResp = currentResps[currentResps.length - 1];
+          if (newestResp && isFreshResponseNode(newestResp)) {
+            targetResp = newestResp;
             seenActivity = true;
           }
-        } else if (currentResps.length > 0 && currentResps[currentResps.length - 1] !== targetResp) {
-          const newest = currentResps[currentResps.length - 1];
-          if (newest !== lastBeforeResp) {
-            targetResp = newest;
-            seenActivity = true;
-          }
+        } else if (newestResp && newestResp !== targetResp && isFreshResponseNode(newestResp)) {
+          targetResp = newestResp;
+          seenActivity = true;
         }
 
         const confCards = document.querySelectorAll('remy-confirmation-card-v2, tool-call-card, button[data-testid="confirmation-primary-button-0"]');
@@ -287,15 +291,20 @@
           (lastThought && lastThought !== trimmedText) ||
           (targetResp && targetResp.querySelector && targetResp.querySelector('model-thoughts, thinking-overlay, thought-chip'))
         );
-        const effectiveSettleMs = hasActionBar
+        const endsWithViewImageMarker = !!(
+          trimmedText &&
+          /(?:^|\n)\s*(?:[-*+]\s+)?\[\[\s*VIEW_IMAGE\s*:\s*[^\n\]]+?\s*\]\]\s*$/i.test(trimmedText)
+        );
+        const effectiveSettleMs = (hasActionBar || endsWithViewImageMarker)
           ? settleMs
           : (isCodeOnlyExecution && hasThoughtOrCodeUi
             ? Math.max(settleMs, 60000)
             : (hasThoughtOrCodeUi ? Math.max(settleMs, 25000) : settleMs));
+        const confirmCooldownMs = endsWithViewImageMarker ? 1000 : 6000;
         const hasResponseContent = !!((lastText && !isConfirmPromptOnly) || (targetResp && targetResp.querySelector('img')));
 
         if (!stopVisible && activeCards.length === 0 && !hasRunningToolCard && !spinnerBlocksDone &&
-            sinceConfirmMs >= 6000 && (seenActivity || elapsed > 4000) && hasResponseContent && idleMs >= effectiveSettleMs) {
+            sinceConfirmMs >= confirmCooldownMs && (seenActivity || elapsed > 4000) && hasResponseContent && idleMs >= effectiveSettleMs) {
           finish(null, lastText);
         } else if (
           rollbackFailFastMs > 0 && !stopVisible && !spinning && activeCards.length === 0 &&

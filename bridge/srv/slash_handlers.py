@@ -361,7 +361,7 @@ async def _handle_vision(state: Any, arg: str, model_alias: str):
         md = (
             "### Auto-Vision 自动看图续跑 (`/vision`)\n"
             f"- **总开关**: `{'开启' if pol['enabled'] else '关闭'}`（`/vision on|off`）\n"
-            f"- **流式自动中断**: `{'开启' if pol['auto_interrupt'] else '关闭'}`（聚合等待 `{pol['collect_window_s']}s`，未停则自动点击 Stop 并贴图续跑，`/vision interrupt on|off`）\n"
+            f"- **流式自动中断**: `{'开启' if pol['auto_interrupt'] else '关闭'}`（仅 Chat 模式且模型继续输出废话时触发；Task 模式始终等自然结算再续跑，绝不误取消任务，`/vision interrupt on|off`）\n"
             f"- **单轮最大连续看图**: `{pol['max_hops']}` 轮（`/vision hops <1-8>`）\n"
             f"- **允许读取目录**: {extra_str}\n"
             "- **模型触发协议**: 模型单独成行输出 `[[VIEW_IMAGE: 相对或绝对路径.png]]` 即可自动贴图并继续会话"

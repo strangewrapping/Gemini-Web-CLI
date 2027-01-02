@@ -138,6 +138,7 @@ class VisionStreamDetector:
         self._fence: Optional[Tuple[str, int]] = None
         self._requests: List[str] = []
         self._seen_keys: Set[str] = set()
+        self._trailing_non_vision_chars: int = 0
 
     @property
     def requests(self) -> List[str]:
@@ -146,6 +147,27 @@ class VisionStreamDetector:
     @property
     def has_requests(self) -> bool:
         return bool(self._requests)
+
+    @property
+    def trailing_non_vision_chars(self) -> int:
+        extra = 0
+        if self._requests and self._buf:
+            pending = self._buf.strip()
+            if pending and not _parse_view_image_line(pending) and not pending.lstrip("-*+ \t").startswith("[["):
+                extra = len(pending)
+        return self._trailing_non_vision_chars + extra
+
+    def should_trigger_stream_interrupt(
+        self,
+        *,
+        is_task_mode: bool,
+        allow_interrupt: bool,
+        min_trailing_chars: int = 80,
+    ) -> bool:
+        """Only interrupt mid-stream in Chat mode when the model ignores STOP and keeps rambling."""
+        if not allow_interrupt or is_task_mode or not self._requests:
+            return False
+        return self.trailing_non_vision_chars >= max(1, int(min_trailing_chars))
 
     def _record(self, path_str: str) -> bool:
         key = os.path.normcase(path_str)
@@ -158,10 +180,14 @@ class VisionStreamDetector:
     def _process_complete_line(self, line: str) -> List[str]:
         self._fence, is_delim = _update_fence_state(line, self._fence)
         if is_delim or self._fence is not None:
+            if self._requests:
+                self._trailing_non_vision_chars += len(line.strip())
             return []
         req = _parse_view_image_line(line)
-        if req and self._record(req):
-            return [req]
+        if req:
+            return [req] if self._record(req) else []
+        if self._requests:
+            self._trailing_non_vision_chars += len(line.strip())
         return []
 
     def feed(self, delta: str) -> List[str]:

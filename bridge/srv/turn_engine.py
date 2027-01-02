@@ -333,15 +333,16 @@ async def execute_web_turn(
                     delta_txt = str(ev["delta"])
                     out_text_acc += delta_txt
                     if vision_detector is not None:
-                        newly_v = vision_detector.feed(delta_txt)
-                        if newly_v:
+                        vision_detector.feed(delta_txt)
+                        if vision_detector.should_trigger_stream_interrupt(
+                            is_task_mode=is_task_mode,
+                            allow_interrupt=auto_vision_interrupt,
+                        ):
                             now_v = time.monotonic()
                             collect_w = max(0.2, float(auto_vision_collect_window_s))
                             if vision_deadline is None:
                                 vision_deadline = now_v + collect_w
                                 vision_hard_deadline = now_v + min(3.5, collect_w + 2.0)
-                            else:
-                                vision_deadline = min(vision_hard_deadline or (now_v + 1.0), now_v + 0.55)
                     _sync_live_context()
                     yield {"kind": "delta", "text": ev["delta"]}
             elif ev_type == "OUTPUT_IMAGES":
