@@ -42,6 +42,7 @@
     const expandedThoughtBtns = new WeakSet();
     const clickedConfirmCounts = new WeakMap();
     let lastConfirmClickAt = 0;
+    let lastFooterScrollAt = 0;
     let toolCardCount = 0;
     let toolSeq = 0;
 
@@ -299,9 +300,18 @@
           ? settleMs
           : (isCodeOnlyExecution && hasThoughtOrCodeUi
             ? Math.max(settleMs, 60000)
-            : (hasThoughtOrCodeUi ? Math.max(settleMs, 25000) : settleMs));
+            : (hasThoughtOrCodeUi ? Math.max(settleMs, trimmedText.length >= 20 ? 4500 : 12000) : settleMs));
         const confirmCooldownMs = endsWithViewImageMarker ? 1000 : 6000;
         const hasResponseContent = !!((lastText && !isConfirmPromptOnly) || (targetResp && targetResp.querySelector('img')));
+
+        if (
+          targetResp && !stopVisible && activeCards.length === 0 && !hasActionBar && hasResponseContent &&
+          idleMs >= 1500 && (Date.now() - lastFooterScrollAt) >= 2000 &&
+          typeof D.scrollResponseFooterIntoView === 'function'
+        ) {
+          lastFooterScrollAt = Date.now();
+          D.scrollResponseFooterIntoView(targetResp);
+        }
 
         if (!stopVisible && activeCards.length === 0 && !hasRunningToolCard && !spinnerBlocksDone &&
             sinceConfirmMs >= confirmCooldownMs && (seenActivity || elapsed > 4000) && hasResponseContent && idleMs >= effectiveSettleMs) {
