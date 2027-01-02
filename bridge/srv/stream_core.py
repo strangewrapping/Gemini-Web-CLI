@@ -137,6 +137,11 @@ async def stream_turn_chunks(
             yield ch
             return
 
+    if getattr(state, "stop_in_progress", False):
+        stop_wait_end = asyncio.get_running_loop().time() + 8.0
+        while getattr(state, "stop_in_progress", False) and asyncio.get_running_loop().time() < stop_wait_end:
+            await asyncio.sleep(0.1)
+
     if state.get_active_extension() is None:
         yield build_gemini_chunk("**Gemini Web Bridge is not connected to Chrome extension.**", finish_reason="STOP", model_version=model_alias)
         return

@@ -284,6 +284,49 @@ def test_tui_queue_undo_and_restore_to_composer():
     assert any("撤回" in m or "Dequeued" in m for m in toasts)
 
 
+def test_stop_in_progress_barrier_keeps_health_busy_and_serializes_steer(tmp_path: Path, monkeypatch):
+    from bridge.srv.ws_extension import build_health_payload
+
+    async def _run():
+        st = _make_state(tmp_path, monkeypatch)
+        _attach_fake_ext(st)
+        monkeypatch.setattr("bridge.srv.stream_core.evaluate_mcp_preflight", lambda *a, **k: {"action": "allow"})
+        monkeypatch.setattr("bridge.srv.stream_core.wait_dom_sync_idle", lambda *a, **k: asyncio.sleep(0))
+        monkeypatch.setattr("bridge.srv.stream_core.schedule_post_turn_usage_sync", lambda *a, **k: None)
+
+        st.stop_in_progress = True
+        assert build_health_payload(st)["busy"] is True
+        assert st.snapshot()["session"]["busy"] is True
+
+        exec_started_at: List[float] = []
+
+        async def _fake_exec(ext, prompt_text, images, **kwargs):
+            exec_started_at.append(time.monotonic())
+            yield {"kind": "delta", "text": "Steered OK"}
+            yield {"kind": "done", "final_text": "Steered OK", "tool_cards": 0, "in_tokens": 10, "out_tokens": 5}
+
+        monkeypatch.setattr(srv, "execute_web_turn", _fake_exec)
+
+        stop_cleared_at: List[float] = []
+
+        async def _clear_stop_soon():
+            await asyncio.sleep(0.25)
+            stop_cleared_at.append(time.monotonic())
+            st.stop_in_progress = False
+
+        t_clr = asyncio.create_task(_clear_stop_soon())
+        body = {"contents": [{"role": "user", "parts": [{"text": "steer message"}]}]}
+        async for _ in stream_turn_chunks(st, body, "gemini-web"):
+            pass
+        await t_clr
+
+        assert exec_started_at and stop_cleared_at
+        assert exec_started_at[0] >= stop_cleared_at[0], "Steer turn must wait until STOP_TURN dialog cleanup completes"
+        assert build_health_payload(st)["busy"] is False
+
+    asyncio.run(_run())
+
+
 def test_stream_turn_chunks_auto_vision_end_to_end_continuation(tmp_path: Path, monkeypatch):
     async def _run():
         st = _make_state(tmp_path, monkeypatch)

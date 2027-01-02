@@ -19,6 +19,15 @@
       D.state.activeTurn.cancel('Turn cancelled by newer request');
     }
 
+    // If a previous Task turn is still stopping or showing "要取消生成回答吗？", clean it up before starting!
+    const hasResidualCancelModal = !!(D.findCancelGenerationDialog && D.findCancelGenerationDialog());
+    const hasResidualStopBtn = !!(D.isStopButtonVisible && D.isStopButtonVisible());
+    if ((hasResidualCancelModal || hasResidualStopBtn) && typeof D.stopTurnWithApprovalCleanup === 'function') {
+      try {
+        await D.stopTurnWithApprovalCleanup();
+      } catch (e) {}
+    }
+
     const turnState = {
       turnId: turnId,
       cancelled: false,

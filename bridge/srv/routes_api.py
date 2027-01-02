@@ -342,21 +342,35 @@ def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
     @app.post("/api/turn/stop")
     async def api_stop_turn() -> JSONResponse:
         ext = state.get_active_extension()
-        for tid, q in list(state.active_turn_queues.items()):
-            try:
-                await q.put({"type": "TURN_ERROR", "turnId": tid, "code": "interrupted", "error": "Interrupted by user"})
-            except Exception:
-                pass
-        clicked = False
-        denied = False
-        if ext is not None:
-            try:
-                sr = await state.send_ext_request(ext, {"type": "STOP_TURN"}, timeout_s=8.0)
-                clicked = bool(sr.get("clickedStop"))
-                denied = bool(sr.get("deniedApproval"))
-            except Exception:
-                pass
-        return JSONResponse({"ok": True, "clicked_stop": clicked, "denied_approval": denied})
+        state.stop_in_progress = True
+        try:
+            for tid, q in list(state.active_turn_queues.items()):
+                try:
+                    await q.put({"type": "TURN_ERROR", "turnId": tid, "code": "interrupted", "error": "Interrupted by user"})
+                except Exception:
+                    pass
+            clicked = False
+            denied = False
+            confirmed_cancel = False
+            stopped = True
+            if ext is not None:
+                try:
+                    sr = await state.send_ext_request(ext, {"type": "STOP_TURN"}, timeout_s=10.0)
+                    clicked = bool(sr.get("clickedStop"))
+                    denied = bool(sr.get("deniedApproval"))
+                    confirmed_cancel = bool(sr.get("confirmedCancelDialog"))
+                    stopped = bool(sr.get("stopped", True))
+                except Exception:
+                    pass
+            return JSONResponse({
+                "ok": True,
+                "clicked_stop": clicked,
+                "denied_approval": denied,
+                "confirmed_cancel_dialog": confirmed_cancel,
+                "stopped": stopped,
+            })
+        finally:
+            state.stop_in_progress = False
 
     @app.post("/api/debug/dom")
     async def api_debug_dom(request: Request) -> JSONResponse:
