@@ -107,7 +107,18 @@
       for (const oldResp of existingResponses) {
         if (oldResp) preExistingResponses.add(oldResp);
       }
-      const existingUserTurns = D.countExistingUserTurns();
+      const existingUserNodes = D.getUserQueryContainers ? D.getUserQueryContainers() : [];
+      const existingUserTurns = existingUserNodes.length;
+      const preExistingUserQueries = new WeakSet();
+      for (const oldUser of existingUserNodes) {
+        if (oldUser) preExistingUserQueries.add(oldUser);
+      }
+      const preExistingThoughts = new WeakSet();
+      if (typeof document !== 'undefined' && document.querySelectorAll) {
+        for (const oldThought of document.querySelectorAll('model-thoughts')) {
+          preExistingThoughts.add(oldThought);
+        }
+      }
       const preExistingToolCards = new WeakSet();
       if (typeof document !== 'undefined' && document.querySelectorAll) {
         for (const oldCard of document.querySelectorAll('remy-confirmation-card-v2, tool-call-card')) {
@@ -188,6 +199,19 @@
       const cleanEditorText = function (el) {
         return String((el && el.innerText) || '').replace(/[\u200b-\u200d\ufeff]/g, '').trim();
       };
+      const isEditorCleared = function (el) {
+        if (!el) return false;
+        if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('ql-blank')) return true;
+        if (typeof el.className === 'string' && /\bql-blank\b/.test(el.className)) return true;
+        return !cleanEditorText(el);
+      };
+      const hasFreshNode = function (nodes, preSet) {
+        if (!nodes) return false;
+        for (const n of nodes) {
+          if (n && !preSet.has(n)) return true;
+        }
+        return false;
+      };
 
       if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
       if (text) await D.insertTextAtCursor(editor, text);
@@ -231,11 +255,20 @@
       }
 
       const isSubmitAccepted = function (clearPolls) {
-        if (D.isStopButtonVisible() || D.getResponseContainers().length > beforeRespCount || D.countExistingUserTurns() > existingUserTurns) {
+        if (D.isStopButtonVisible()) return true;
+        const curResps = D.getResponseContainers();
+        if (curResps.length > beforeRespCount || hasFreshNode(curResps, preExistingResponses)) {
           return true;
         }
-        if (typeof document !== 'undefined' && document.querySelectorAll && document.querySelectorAll('model-thoughts').length > beforeThoughtCount) {
+        const curUsers = D.getUserQueryContainers ? D.getUserQueryContainers() : [];
+        if (curUsers.length > existingUserTurns || hasFreshNode(curUsers, preExistingUserQueries)) {
           return true;
+        }
+        if (typeof document !== 'undefined' && document.querySelectorAll) {
+          const curThoughts = document.querySelectorAll('model-thoughts');
+          if (curThoughts.length > beforeThoughtCount || hasFreshNode(curThoughts, preExistingThoughts)) {
+            return true;
+          }
         }
         if (!hadSpinnerBefore && D.hasActiveToolOrThinkingSpinner && D.hasActiveToolOrThinkingSpinner(document)) {
           return true;
@@ -258,7 +291,7 @@
         while (Date.now() < enterDeadline && !turnState.cancelled) {
           await D.sleep(250);
           const edNow = D.findEditor() || editor;
-          clearPolls = (hadNonEmptyPrompt && edNow && !cleanEditorText(edNow)) ? (clearPolls + 1) : 0;
+          clearPolls = (hadNonEmptyPrompt && edNow && isEditorCleared(edNow)) ? (clearPolls + 1) : 0;
           if (isSubmitAccepted(clearPolls)) break;
         }
         if (turnState.cancelled) return;
@@ -271,11 +304,10 @@
         let ackDeadline = submitStartedAt + submitAckTimeoutMs;
         const hardAckDeadline = submitStartedAt + maxSubmitAckMs;
         let clearPolls = 0;
-        let retriedClick = false;
         while (Date.now() < ackDeadline && !turnState.cancelled) {
           const edNow = D.findEditor() || editor;
-          const curTxt = cleanEditorText(edNow);
-          clearPolls = (hadNonEmptyPrompt && edNow && !curTxt) ? (clearPolls + 1) : 0;
+          const clearedNow = !!(hadNonEmptyPrompt && edNow && isEditorCleared(edNow));
+          clearPolls = clearedNow ? (clearPolls + 1) : 0;
           if (isSubmitAccepted(clearPolls)) break;
           const submitErr = D.detectComposerOrPageError(null);
           if (submitErr) {
@@ -284,12 +316,9 @@
           }
           const sendBtnNow = D.findSendButton();
           const uploadingNow = !!(D.hasUploadSpinner && D.hasUploadSpinner(edNow));
-          const inFlight = !sendBtnNow || uploadingNow || (hadNonEmptyPrompt && !curTxt);
+          const inFlight = !sendBtnNow || uploadingNow || clearedNow;
           if (inFlight && ackDeadline < hardAckDeadline && (ackDeadline - Date.now()) < 3000) {
             ackDeadline = Math.min(hardAckDeadline, Date.now() + 8000);
-          } else if (!retriedClick && !inFlight && sendBtnNow && curTxt.length >= 4 && (Date.now() - submitStartedAt) >= 4000) {
-            retriedClick = true;
-            D.dispatchRealClick(sendBtnNow);
           }
           await D.sleep(250);
         }
@@ -314,6 +343,7 @@
         lastBeforeResp: lastBeforeResp,
         preExistingResponses: preExistingResponses,
         existingUserTurns: existingUserTurns,
+        preExistingUserQueries: preExistingUserQueries,
         preExistingToolCards: preExistingToolCards,
         settleMs: settleMs,
         timeoutMs: timeoutMs,

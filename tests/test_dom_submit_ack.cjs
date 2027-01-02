@@ -3,12 +3,16 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { loadBridgeDomSource, makeElement } = require('./test_dom_helpers.cjs');
 
-async function testZeroWidthClearedEditorAndSwallowedClickRetry(source) {
+async function testVirtualScrollCappedAt10NeverDoubleClicksAndAcceptsFreshNode(source) {
   let listener = null;
   const events = [];
   let clickCount = 0;
+  let submitAt = 0;
   let fakeNow = 1000;
-  const responses = [];
+
+  // Simulate Gemini's 10-turn virtual scroll window: 10 existing user-query + 10 existing model-response nodes.
+  const userQueries = Array.from({ length: 10 }, () => makeElement('user-query'));
+  const responses = Array.from({ length: 10 }, () => makeElement('model-response'));
 
   const editor = makeElement('div');
   editor.attrs['contenteditable'] = 'true';
@@ -18,22 +22,10 @@ async function testZeroWidthClearedEditorAndSwallowedClickRetry(source) {
   sendBtn.attrs['aria-label'] = '发送';
   sendBtn.click = () => {
     clickCount += 1;
-    // First click is silently swallowed; retry click at +4s clears editor leaving Quill ZWSP \u200b
-    if (clickCount >= 2) {
-      editor.innerText = '\u200b';
-      editor.textContent = '\u200b';
-      const r = makeElement('model-response');
-      const m = makeElement('message-content');
-      m.innerText = 'OK after retry';
-      m.textContent = 'OK after retry';
-      m.childNodes = [{ nodeType: 3, nodeValue: 'OK after retry' }];
-      m.parentElement = r;
-      r.childNodes = [m];
-      r.querySelectorAll = (sel) => (sel.includes('message-content') ? [m] : []);
-      responses.push(r);
-    }
+    submitAt = fakeNow;
   };
 
+  let pushedFresh = false;
   const context = {
     chrome: {
       runtime: {
@@ -57,14 +49,33 @@ async function testZeroWidthClearedEditorAndSwallowedClickRetry(source) {
         return true;
       },
       querySelectorAll(sel) {
+        // After 5.5s (past old 4s double-click trap!), Gemini evicts oldest turn and appends fresh turn -> length STAYS 10!
+        if (submitAt && !pushedFresh && (fakeNow - submitAt) >= 5500) {
+          pushedFresh = true;
+          editor.innerText = '\u200b';
+          editor.textContent = '\u200b';
+          userQueries.shift();
+          userQueries.push(makeElement('user-query'));
+          responses.shift();
+          const r = makeElement('model-response');
+          const m = makeElement('message-content');
+          m.innerText = 'OK in 10-turn virtual scroll window';
+          m.textContent = 'OK in 10-turn virtual scroll window';
+          m.childNodes = [{ nodeType: 3, nodeValue: 'OK in 10-turn virtual scroll window' }];
+          m.parentElement = r;
+          r.childNodes = [m];
+          r.querySelectorAll = (s) => (s.includes('message-content') ? [m] : []);
+          responses.push(r);
+        }
         if (sel.includes('ql-editor') || sel.includes('contenteditable')) return [editor];
         if (sel.includes('发送')) return [sendBtn];
+        if (sel.includes('user-query')) return userQueries;
         if (sel.includes('model-response')) return responses;
         return [];
       },
       querySelector() { return null; },
     },
-    location: { href: 'https://gemini.google.com/app', pathname: '/app' },
+    location: { href: 'https://gemini.google.com/app/2a330996e978cb41', pathname: '/app/2a330996e978cb41' },
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
     PointerEvent: function PointerEvent(t) { this.type = t; },
     MouseEvent: function MouseEvent(t) { this.type = t; },
@@ -92,14 +103,15 @@ async function testZeroWidthClearedEditorAndSwallowedClickRetry(source) {
   };
 
   vm.runInNewContext(source, context);
-  listener({ type: 'BRIDGE_SEND_PROMPT', payload: { turnId: 'turn_retry_1', text: '帮我修改模型贴图', settleMs: 100 } }, {}, () => {});
+  listener({ type: 'BRIDGE_SEND_PROMPT', payload: { turnId: 'turn_vscroll_1', text: '干脆用生图功能生一个涂鸦概念图', settleMs: 100 } }, {}, () => {});
 
   for (let i = 0; i < 60 && !events.some((e) => e.type === 'TURN_DONE' || e.type === 'TURN_ERROR'); i++) {
     await new Promise((r) => setTimeout(r, 15));
   }
-  assert.equal(clickCount, 2, 'swallowed first click with unchanged prompt must trigger exactly one safe retry click');
+  assert.equal(clickCount, 1, 'slow background submit MUST NEVER double-click send button and send duplicate prompts');
   const done = events.find((e) => e.type === 'TURN_DONE');
-  assert.ok(done, 'turn must complete with TURN_DONE instead of send_failed');
+  assert.ok(done, '10-turn virtual-scroll fresh node must be accepted and finish with TURN_DONE');
+  assert.ok(done.finalText.includes('OK in 10-turn virtual scroll window'));
 }
 
 async function testInFlightHeavySubmitExtendsPastBaseAckTimeout(source) {
@@ -210,7 +222,7 @@ async function testInFlightHeavySubmitExtendsPastBaseAckTimeout(source) {
 
 (async () => {
   const source = loadBridgeDomSource();
-  await testZeroWidthClearedEditorAndSwallowedClickRetry(source);
+  await testVirtualScrollCappedAt10NeverDoubleClicksAndAcceptsFreshNode(source);
   await testInFlightHeavySubmitExtendsPastBaseAckTimeout(source);
   console.log('test_dom_submit_ack OK');
 })().catch((err) => {
