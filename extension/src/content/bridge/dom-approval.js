@@ -179,6 +179,54 @@
 
   let stopCleanupInFlight = null;
 
+  const CANCEL_DIALOG_TITLE_RE = /(?:取消生成回答|取消產生回答|取消当前回答|取消當前回答|停止生成回答|等待当前回答被取消|cancel\s+(?:generating|response|this\s+response|generation)|stop\s+(?:generating|response|this\s+response))/i;
+  const CANCEL_CONFIRM_BTN_RE = /^(?:是\s*[，,]\s*取消|是\s*[，,]\s*停止|确认取消|確認取消|确认停止|確認停止|停止生成|yes\s*,\s*(?:cancel|stop)|yes\s+(?:cancel|stop)|cancel\s+response|stop\s+generating|confirm)$/i;
+  const CANCEL_DECLINE_BTN_RE = /^(?:不要|否|继续|繼續|保留|返回|no|keep|continue|stay|never\s*mind)$/i;
+  const CANCEL_FALLBACK_CONFIRM_RE = /(?:取消|停止|确认|確認|是|cancel|stop|yes|confirm)/i;
+
+  function findCancelGenerationDialog() {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return null;
+    const dialogs = document.querySelectorAll(
+      '[role="dialog"], [role="alertdialog"], mat-dialog-container, .mdc-dialog__container, .cdk-overlay-pane'
+    );
+    for (const dlg of dialogs) {
+      if (!D.isCssVisible(dlg)) continue;
+      const txt = D.normText(dlg.innerText || dlg.textContent || '');
+      if (!txt || txt.length > 600 || !CANCEL_DIALOG_TITLE_RE.test(txt)) continue;
+      const btns = Array.from(dlg.querySelectorAll('button, [role="button"]')).filter(function (b) {
+        return D.isCssVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+      });
+      if (!btns.length) continue;
+      return { dialog: dlg, buttons: btns };
+    }
+    return null;
+  }
+
+  function confirmCancelGenerationDialog() {
+    const found = findCancelGenerationDialog();
+    if (!found) return false;
+    let declineCount = 0;
+    const nonDeclineBtns = [];
+    for (const btn of found.buttons) {
+      const label = D.normText(btn.innerText || btn.textContent || btn.getAttribute('aria-label') || '');
+      if (!label) continue;
+      if (CANCEL_DECLINE_BTN_RE.test(label)) {
+        declineCount += 1;
+        continue;
+      }
+      if (CANCEL_CONFIRM_BTN_RE.test(label)) {
+        D.dispatchRealClick(btn);
+        return true;
+      }
+      nonDeclineBtns.push({ btn: btn, label: label });
+    }
+    if (declineCount >= 1 && nonDeclineBtns.length === 1 && CANCEL_FALLBACK_CONFIRM_RE.test(nonDeclineBtns[0].label)) {
+      D.dispatchRealClick(nonDeclineBtns[0].btn);
+      return true;
+    }
+    return false;
+  }
+
   function clickStopButtonNow() {
     const candidates = document.querySelectorAll(
       'button[aria-label*="Stop" i], button[aria-label*="Cancel" i], button[aria-label*="停止"], button[aria-label*="取消"], button.stop, button.send-button, [data-test-id="stop-button"]'
@@ -202,6 +250,14 @@
     stopCleanupInFlight = (async function () {
       let deniedCount = 0;
       let clickedStop = false;
+      let confirmedCancelDialog = false;
+
+      // 0) If a leftover Task-mode "Cancel response?" dialog is already open, confirm it immediately.
+      if (confirmCancelGenerationDialog()) {
+        confirmedCancelDialog = true;
+        clickedStop = true;
+        await D.sleep(220);
+      }
 
       // 1) If Gemini Web is blocked on one or more permission cards, deny them first
       //    so the page does not stay stuck waiting for approval after aborting.
@@ -218,27 +274,64 @@
       //    to appear (Gemini often starts generating a follow-up right after a denial) and click it.
       const stopWaitMs = deniedCount > 0 ? 1800 : 350;
       const stopDeadline = Date.now() + stopWaitMs;
+      let lastStopClickAt = 0;
       while (Date.now() <= stopDeadline) {
-        if (clickStopButtonNow()) {
+        if (confirmCancelGenerationDialog()) {
+          confirmedCancelDialog = true;
           clickedStop = true;
           await D.sleep(220);
-          // Click once more if a second Stop button or trailing card appeared
-          if (getVisibleConfirmationCards(document).length) {
-            const extra = resolveConfirmationCard('deny');
-            if (extra && extra.ok) deniedCount += 1;
-            await D.sleep(220);
-          }
-          clickStopButtonNow();
+          break;
+        }
+        if (clickStopButtonNow()) {
+          clickedStop = true;
+          lastStopClickAt = Date.now();
           break;
         }
         await D.sleep(100);
+      }
+
+      // 3) Task mode shows a confirmation modal ("要取消生成回答吗？" / "Cancel response?") after clicking Stop.
+      //    Auto-confirm it ("是，取消" / "Yes, cancel") and wait briefly for the Stop button to clear.
+      if (clickedStop || confirmedCancelDialog) {
+        let retriedStopClick = false;
+        const confirmDeadline = Date.now() + 2800;
+        while (Date.now() <= confirmDeadline) {
+          if (confirmCancelGenerationDialog()) {
+            confirmedCancelDialog = true;
+            await D.sleep(220);
+            continue;
+          }
+          if (getVisibleConfirmationCards(document).length) {
+            const extra = resolveConfirmationCard('deny');
+            if (extra && extra.ok) deniedCount += 1;
+            await D.sleep(200);
+            continue;
+          }
+          const stopStillVisible = !!(D.isStopButtonVisible && D.isStopButtonVisible());
+          if (!stopStillVisible && !findCancelGenerationDialog()) {
+            break;
+          }
+          if (
+            stopStillVisible &&
+            !confirmedCancelDialog &&
+            !retriedStopClick &&
+            lastStopClickAt > 0 &&
+            (Date.now() - lastStopClickAt) >= 500
+          ) {
+            retriedStopClick = true;
+            if (clickStopButtonNow()) lastStopClickAt = Date.now();
+          }
+          await D.sleep(120);
+        }
       }
 
       return {
         ok: true,
         deniedApproval: deniedCount > 0,
         deniedCount: deniedCount,
-        clickedStop: clickedStop
+        clickedStop: clickedStop,
+        confirmedCancelDialog: confirmedCancelDialog,
+        stopped: !(D.isStopButtonVisible && D.isStopButtonVisible()) && !findCancelGenerationDialog()
       };
     })();
     try {
@@ -253,6 +346,8 @@
     extractToolCardInfo: extractToolCardInfo,
     isCardPendingApproval: isCardPendingApproval,
     resolveConfirmationCard: resolveConfirmationCard,
+    findCancelGenerationDialog: findCancelGenerationDialog,
+    confirmCancelGenerationDialog: confirmCancelGenerationDialog,
     stopTurnWithApprovalCleanup: stopTurnWithApprovalCleanup
   });
 })(typeof globalThis !== 'undefined' ? globalThis : window);
