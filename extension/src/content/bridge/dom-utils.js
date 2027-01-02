@@ -281,6 +281,44 @@
     return false;
   }
 
+  function scrollResponseFooterIntoView(container) {
+    if (!container) return false;
+    let scrolled = false;
+    try {
+      let cur = container.parentElement;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        const sh = Number(cur.scrollHeight) || 0;
+        const ch = Number(cur.clientHeight) || 0;
+        const st = Number(cur.scrollTop) || 0;
+        if (sh > ch + 20 && st < sh - ch - 4) {
+          cur.scrollTop = sh;
+          scrolled = true;
+        }
+        cur = cur.parentElement;
+      }
+      if (!scrolled && typeof document !== 'undefined' && document.querySelectorAll) {
+        for (const sc of document.querySelectorAll('infinite-scroller, [data-test-id="chat-history-container"], .chat-history-scroll-container')) {
+          const sh = Number(sc.scrollHeight) || 0;
+          const ch = Number(sc.clientHeight) || 0;
+          const st = Number(sc.scrollTop) || 0;
+          if (sh > ch + 20 && st < sh - ch - 4) {
+            sc.scrollTop = sh;
+            scrolled = true;
+          }
+        }
+      }
+      if (typeof container.scrollIntoView === 'function') {
+        try {
+          container.scrollIntoView({ block: 'end', behavior: 'instant' });
+        } catch (e) {
+          container.scrollIntoView(false);
+        }
+        scrolled = true;
+      }
+    } catch (e) {}
+    return scrolled;
+  }
+
   function hasActiveToolOrThinkingSpinner(container) {
     if (D.getVisibleConfirmationCards && D.getVisibleConfirmationCards().length > 0) return true;
     const rootEl = container || document;
@@ -293,12 +331,22 @@
       return true;
     }
     if (container && !hasResponseFinishedActionBar(container)) {
+      const stopNow = isStopButtonVisible();
       const chips = container.querySelectorAll(
         'tool-call-card, .tool-call-status, .thinking-indicator, thinking-overlay, model-thoughts[aria-busy="true"], [class*="thought-status"], [class*="thinking-header"]'
       );
       for (const ch of chips) {
         if (!isCssVisible(ch)) continue;
         const txt = normText(ch.textContent).toLowerCase();
+        if (/(?:已完成|completed|finished|done)/i.test(txt)) continue;
+        // When Stop button is already gone, completed thought headers often contain words like
+        // "checking" / "verifying" / "analyzing" and must NOT freeze completion for 120s.
+        if (!stopNow) {
+          if (/(?:正在运行|正在调用|思考中|正在分析|running\.\.\.|calling\.\.\.|executing\.\.\.)/.test(txt)) {
+            return true;
+          }
+          continue;
+        }
         if (/(running|calling|executing|searching|loading|thinking|analyzing|designing|verifying|checking|assembling|troubleshooting|正在运行|正在调用|思考中|正在分析)/.test(txt)) {
           return true;
         }
@@ -375,6 +423,7 @@
     countExistingUserTurns: countExistingUserTurns,
     estimateDomContext: estimateDomContext,
     hasResponseFinishedActionBar: hasResponseFinishedActionBar,
+    scrollResponseFooterIntoView: scrollResponseFooterIntoView,
     dismissImageLightboxIfOpen: dismissImageLightboxIfOpen,
     hasActiveToolOrThinkingSpinner: hasActiveToolOrThinkingSpinner,
     detectComposerOrPageError: detectComposerOrPageError

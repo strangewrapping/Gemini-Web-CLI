@@ -313,12 +313,126 @@ async function testPreExistingResponsesNeverCapturedAfterRollback() {
   assert.ok(tick <= 10, 'Ending with [[VIEW_IMAGE:...]] must fast-settle without waiting 25s');
 }
 
+async function testUnscrolledActionBarAutoScrollsAndCompletesPromptly() {
+  const resp = makeElement('MODEL-RESPONSE');
+  resp.innerText = '已修复配电室黑盒子并验证构建 0 报错，强刷即可看到正常亮起来的配电室。';
+  let scrolledToBottom = false;
+  let scrollCalls = 0;
+
+  const body = makeElement('BODY');
+  const document = { body, querySelectorAll() { return []; } };
+  let fakeNow = 600000;
+  const timers = [];
+  const D = {
+    state: { currentPermissionMode: 'auto' },
+    getResponseContainers() { return [resp]; },
+    getVisibleConfirmationCards() { return []; },
+    hasActiveToolOrThinkingSpinner() { return false; },
+    isStopButtonVisible() { return false; },
+    detectComposerOrPageError() { return null; },
+    autoExpandThoughtsIfCollapsed() {},
+    hasResponseFinishedActionBar() { return scrolledToBottom; },
+    scrollResponseFooterIntoView(el) {
+      assert.strictEqual(el, resp);
+      scrollCalls += 1;
+      scrolledToBottom = true;
+      return true;
+    },
+    extractThinkingText() { return 'Fixed power room black-box rendering and added visual checks.'; },
+    extractResponseMarkdown(el) { return el ? el.innerText : ''; },
+    computeMarkdownDelta(prev, next) { return next.startsWith(prev) ? next.slice(prev.length) : next; },
+    countExistingUserTurns() { return 1; },
+    sendBridgeEvent() {},
+    normText(s) { return String(s || '').trim(); },
+    isCssVisible() { return true; },
+  };
+
+  class FakeMutationObserver { observe() {} disconnect() {} }
+  const sandbox = {
+    window: {}, globalThis: {}, document, MutationObserver: FakeMutationObserver,
+    Date: { now: () => fakeNow },
+    setInterval(fn, ms) { const id = timers.length + 1; timers.push({ id, fn, ms, active: true }); return id; },
+    clearInterval(id) { const t = timers.find((x) => x.id === id); if (t) t.active = false; },
+    console, __GWB_DOM__: D,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'extension', 'src', 'content', 'bridge', 'dom-turn-stream.js'),
+    'utf8'
+  );
+  vm.runInNewContext(src, sandbox, { filename: 'dom-turn-stream.js' });
+
+  const turnState = { cancelled: false, cleanup: null };
+  const promise = D.streamTurnResponse({
+    turnId: 'turn_scroll_footer_test',
+    turnState,
+    beforeRespCount: 0,
+    lastBeforeResp: null,
+    preExistingResponses: new WeakSet(),
+    existingUserTurns: 0,
+    preExistingToolCards: new WeakSet(),
+    settleMs: 1000,
+    timeoutMs: 60000,
+    rollbackFailFastMs: 20000,
+  });
+
+  // Advance only ~3.5s total — must auto-scroll footer into view and settle instead of waiting 25s!
+  for (let i = 0; i < 12; i++) {
+    fakeNow += 300;
+    for (const t of timers) if (t.active) t.fn();
+  }
+
+  const res = await promise;
+  assert.ok(scrollCalls >= 1, 'Must call scrollResponseFooterIntoView when action bar is off-viewport');
+  assert.ok(res.lastText.includes('已修复配电室黑盒子'));
+}
+
+async function testCompletedThoughtHeaderCheckingDoesNotFreezeSpinner() {
+  const resp = makeElement('MODEL-RESPONSE');
+  const header = makeElement('DIV');
+  header.className = 'thinking-header';
+  header.textContent = 'Checking power room and verifying visual checks';
+  resp.appendChild(header);
+  header.matches = (sel) => sel.includes('thinking-header');
+  resp.contains = (node) => node === resp || node === header;
+
+  const body = makeElement('BODY');
+  body.appendChild(resp);
+  const document = {
+    body,
+    querySelectorAll(sel) { return body.querySelectorAll(sel); },
+  };
+  const sandbox = {
+    window: {},
+    globalThis: {},
+    document,
+    getComputedStyle() { return { display: 'block', visibility: 'visible', opacity: '1' }; },
+    console,
+    setTimeout,
+    chrome: { runtime: { sendMessage() {} } },
+    __GWB_DOM__: { state: {} },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'extension', 'src', 'content', 'bridge', 'dom-utils.js'),
+    'utf8'
+  );
+  vm.runInNewContext(src, sandbox, { filename: 'dom-utils.js' });
+  const D = sandbox.__GWB_DOM__;
+  // Stop button is NOT visible -> completed thought header with "Checking / verifying" must NOT count as spinning!
+  assert.strictEqual(D.hasActiveToolOrThinkingSpinner(resp), false);
+}
+
 (async () => {
   await testChineseTaskCancelDialogConfirmed();
   await testEnglishTaskCancelDialogConfirmed();
   await testUnrelatedDialogIsNeverClicked();
   await testChatModeDirectStopWithoutDialog();
   await testPreExistingResponsesNeverCapturedAfterRollback();
+  await testUnscrolledActionBarAutoScrollsAndCompletesPromptly();
+  await testCompletedThoughtHeaderCheckingDoesNotFreezeSpinner();
   console.log('test_dom_stop_dialog.cjs: all assertions passed');
 })().catch((err) => {
   console.error(err);
