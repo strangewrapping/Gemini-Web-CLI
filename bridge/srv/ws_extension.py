@@ -40,7 +40,7 @@ def build_health_payload(state: Any) -> Dict[str, Any]:
         "page_issue_detail": str(getattr(ext, "page_issue_detail", "") or "") if ext is not None else "",
         "active_profile": state.active_profile_id(),
         "uptime_s": int(time.time() - state.started_at),
-        "busy": state.turn_lock.locked(),
+        "busy": bool(state.turn_lock.locked() or getattr(state, "stop_in_progress", False)),
         "lock_owner": state.turn_lock_owner,
     }
 

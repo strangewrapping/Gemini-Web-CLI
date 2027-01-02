@@ -101,10 +101,14 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                 for chunk_bytes in resp.iter_bytes():
                     if abort_ev.is_set():
                         streamer.flush()
-                        try:
-                            stream_client.post(f"{sess.base_url}/api/turn/stop", timeout=3.0)
-                        except Exception:
-                            pass
+                        abort_done_ev = sess.busy_state.get("abort_done")
+                        if abort_done_ev is not None and not abort_done_ev.is_set():
+                            abort_done_ev.wait(timeout=11.0)
+                        else:
+                            try:
+                                stream_client.post(f"{sess.base_url}/api/turn/stop", timeout=10.0)
+                            except Exception:
+                                pass
                         with sess.busy_lock:
                             is_steering = bool(sess.busy_state.get("steering"))
                         if not is_steering:

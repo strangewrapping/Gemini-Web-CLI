@@ -294,11 +294,12 @@
       //    Auto-confirm it ("是，取消" / "Yes, cancel") and wait briefly for the Stop button to clear.
       if (clickedStop || confirmedCancelDialog) {
         let retriedStopClick = false;
-        const confirmDeadline = Date.now() + 2800;
+        const confirmStartedAt = Date.now();
+        const confirmDeadline = confirmStartedAt + 5000;
         while (Date.now() <= confirmDeadline) {
           if (confirmCancelGenerationDialog()) {
             confirmedCancelDialog = true;
-            await D.sleep(220);
+            await D.sleep(240);
             continue;
           }
           if (getVisibleConfirmationCards(document).length) {
@@ -308,7 +309,9 @@
             continue;
           }
           const stopStillVisible = !!(D.isStopButtonVisible && D.isStopButtonVisible());
-          if (!stopStillVisible && !findCancelGenerationDialog()) {
+          // Give Task mode >= 320ms after Stop click to mount the confirmation dialog before concluding done.
+          const waitedEnoughAfterClick = confirmedCancelDialog || (Date.now() - confirmStartedAt) >= 320;
+          if (!stopStillVisible && !findCancelGenerationDialog() && waitedEnoughAfterClick) {
             break;
           }
           if (
@@ -316,7 +319,7 @@
             !confirmedCancelDialog &&
             !retriedStopClick &&
             lastStopClickAt > 0 &&
-            (Date.now() - lastStopClickAt) >= 500
+            (Date.now() - lastStopClickAt) >= 650
           ) {
             retriedStopClick = true;
             if (clickStopButtonNow()) lastStopClickAt = Date.now();

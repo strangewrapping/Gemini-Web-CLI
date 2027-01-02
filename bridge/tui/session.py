@@ -54,12 +54,15 @@ class TuiSession:
         }
 
         self.busy_lock = threading.Lock()
+        abort_done_ev = threading.Event()
+        abort_done_ev.set()
         self.busy_state: Dict[str, Any] = {
             "busy": False,
             "phase": "",
             "detail": "",
             "started_at": 0.0,
             "abort": threading.Event(),
+            "abort_done": abort_done_ev,
             "steering": False,
             "stream_client": None,
             "stream_resp": None,
@@ -204,6 +207,9 @@ class TuiSession:
                 return
             already = self.busy_state["abort"].is_set()
             self.busy_state["abort"].set()
+            abort_done = self.busy_state["abort_done"]
+            if not already:
+                abort_done.clear()
             active_resp = self.busy_state.get("stream_resp")
             active_client = self.busy_state.get("stream_client")
         self.invalidate()
@@ -211,17 +217,20 @@ class TuiSession:
             return
 
         def _stopper() -> None:
-            for obj in (active_resp, active_client):
-                if obj is not None:
-                    try:
-                        obj.close()
-                    except Exception:
-                        pass
             try:
-                with httpx.Client(trust_env=False) as c:
-                    c.post(f"{self.base_url}/api/turn/stop", timeout=8.0)
-            except Exception:
-                pass
+                for obj in (active_resp, active_client):
+                    if obj is not None:
+                        try:
+                            obj.close()
+                        except Exception:
+                            pass
+                try:
+                    with httpx.Client(trust_env=False) as c:
+                        c.post(f"{self.base_url}/api/turn/stop", timeout=11.0)
+                except Exception:
+                    pass
+            finally:
+                abort_done.set()
 
         threading.Thread(target=_stopper, daemon=True).start()
 
@@ -465,13 +474,17 @@ class TuiSession:
 
             if next_item is not None:
                 if next_item.get("steer"):
-                    deadline_s = time.monotonic() + 6.0
+                    # Wait for trigger_instant_abort()'s /api/turn/stop (incl. Task cancel dialog) to finish first!
+                    abort_done_ev = self.busy_state.get("abort_done")
+                    if abort_done_ev is not None:
+                        abort_done_ev.wait(timeout=11.0)
+                    deadline_s = time.monotonic() + 8.0
                     while time.monotonic() < deadline_s:
-                        time.sleep(0.25)
                         try:
                             rh = self.client.get(f"{self.base_url}/api/health", timeout=1.5)
                             if rh.status_code == 200 and not (rh.json() or {}).get("busy"):
                                 break
                         except Exception:
                             break
+                        time.sleep(0.2)
                 self.submit(str(next_item.get("display") or ""), str(next_item.get("expanded") or ""))

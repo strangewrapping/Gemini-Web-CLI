@@ -107,6 +107,7 @@ class BridgeState:
         self.media_store = MediaStore(project_root / "media", base_http_url=f"http://{media_host}:{media_port}")
         self.turn_lock = asyncio.Lock()
         self.turn_lock_owner: Optional[Dict[str, Any]] = None
+        self.stop_in_progress: bool = False
         self.extensions: Dict[str, ExtensionConnection] = {}
         self.companions: List[WebSocket] = []
         self.session = SessionMetrics()
@@ -357,7 +358,7 @@ class BridgeState:
                 "last_resumed_session": self.last_resumed_session,
                 "last_session": self.get_last_session(),
                 "last_error": self.session.last_error,
-                "busy": self.turn_lock.locked(),
+                "busy": bool(self.turn_lock.locked() or self.stop_in_progress),
                 "lock_owner": self.turn_lock_owner,
             },
             "usage": self.summarize_usage(),
