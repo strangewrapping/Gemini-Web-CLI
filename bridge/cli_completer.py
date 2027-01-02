@@ -146,8 +146,10 @@ SLASH_SUBCOMMANDS: Dict[str, list[Tuple[str, str]]] = {
     ],
     "/queue": [
         ("list", "查看当前待发队列"),
+        ("undo", "撤回最后一条排队消息并回填到输入框（快捷键 Alt+U / /undo）"),
+        ("del 1", "撤回指定编号的排队消息（如 /queue del 1）"),
         ("clear", "清空全部待发排队消息"),
-        ("pop", "撤销最后一条排队消息"),
+        ("pop", "同 undo，撤销最后一条排队消息"),
     ],
     "/lang": [("zh", "简体中文界面"), ("en", "English UI")],
     "/theme": [
@@ -188,7 +190,8 @@ SLASH_INLINE_HINTS: Dict[str, str] = {
     "/add-dir": "/add-dir <目录路径>  ·  同 /cd，切换工作区目录",
     "/copy": "/copy [last|code|prompt|<轮次>]  ·  复制完整回复或代码块（生成期间也可立即执行）",
     "/steer": "/steer <纠偏内容>  ·  生成期间一键打断当前回复并立即插话改向（也可用 Alt+S）",
-    "/queue": "/queue [list|pop|clear]  ·  查看或清理生成期间排队的待发消息（生成期间直接回车即排队）",
+    "/queue": "/queue [list|undo|del <编号>|clear]  ·  管理排队消息（快捷键 Alt+U 或 /undo 一键撤回并回填输入框）",
+    "/undo": "/undo [编号]  ·  一键撤回排队中的待发消息并回填到输入框（快捷键 Alt+U）",
     "/review": "/review [关注重点]  ·  只读审查当前 Git 未提交 Diff",
     "/usage": "/usage  ·  同步官方额度并显示本地 5h / 今日账本（同 /cost）",
     "/cost": "/cost  ·  同 /usage，同步官方额度与本地用量账本",

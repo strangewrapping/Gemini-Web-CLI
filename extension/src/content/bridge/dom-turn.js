@@ -103,6 +103,10 @@
       const existingResponses = D.getResponseContainers();
       const beforeRespCount = existingResponses.length;
       const lastBeforeResp = beforeRespCount ? existingResponses[beforeRespCount - 1] : null;
+      const preExistingResponses = new WeakSet();
+      for (const oldResp of existingResponses) {
+        if (oldResp) preExistingResponses.add(oldResp);
+      }
       const existingUserTurns = D.countExistingUserTurns();
       const preExistingToolCards = new WeakSet();
       if (typeof document !== 'undefined' && document.querySelectorAll) {
@@ -308,6 +312,7 @@
         turnState: turnState,
         beforeRespCount: beforeRespCount,
         lastBeforeResp: lastBeforeResp,
+        preExistingResponses: preExistingResponses,
         existingUserTurns: existingUserTurns,
         preExistingToolCards: preExistingToolCards,
         settleMs: settleMs,

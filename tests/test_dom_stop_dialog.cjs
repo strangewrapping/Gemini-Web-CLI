@@ -211,11 +211,114 @@ async function testChatModeDirectStopWithoutDialog() {
   assert.strictEqual(res.stopped, true);
 }
 
+async function testPreExistingResponsesNeverCapturedAfterRollback() {
+  const oldComms = makeElement('MODEL-RESPONSE');
+  oldComms.innerText = 'Old COMMS reply 04_COMMS.jpg';
+  const oldVent = makeElement('MODEL-RESPONSE');
+  oldVent.innerText = 'Canceled Vent reply';
+  const freshReply = makeElement('MODEL-RESPONSE');
+  freshReply.innerText = 'Fresh reply after auto-vision!\n[[VIEW_IMAGE: next.png]]';
+
+  const body = makeElement('BODY');
+  let containers = [oldComms, oldVent];
+  const document = {
+    body,
+    querySelectorAll() { return []; },
+  };
+  let fakeNow = 500000;
+  let tick = 0;
+  const timers = [];
+  const D = {
+    state: { currentPermissionMode: 'auto' },
+    getResponseContainers() { return containers; },
+    getVisibleConfirmationCards() { return []; },
+    hasActiveToolOrThinkingSpinner() { return false; },
+    isStopButtonVisible() { return false; },
+    detectComposerOrPageError() { return null; },
+    autoExpandThoughtsIfCollapsed() {},
+    hasResponseFinishedActionBar() { return false; },
+    extractThinkingText() { return 'Thought step'; },
+    extractResponseMarkdown(el) { return el ? el.innerText : ''; },
+    computeMarkdownDelta(prev, next) { return next.startsWith(prev) ? next.slice(prev.length) : next; },
+    countExistingUserTurns() { return 2; },
+    sendBridgeEvent() {},
+    normText(s) { return String(s || '').trim(); },
+    isCssVisible() { return true; },
+  };
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const sandbox = {
+    window: {},
+    globalThis: {},
+    document,
+    MutationObserver: FakeMutationObserver,
+    Date: { now: () => fakeNow },
+    setInterval(fn, ms) {
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms, active: true });
+      return id;
+    },
+    clearInterval(id) {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.active = false;
+    },
+    console,
+    __GWB_DOM__: D,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'extension', 'src', 'content', 'bridge', 'dom-turn-stream.js'),
+    'utf8'
+  );
+  vm.runInNewContext(src, sandbox, { filename: 'dom-turn-stream.js' });
+
+  const preExisting = new WeakSet([oldComms, oldVent]);
+  const turnState = { cancelled: false, cleanup: null };
+  const promise = D.streamTurnResponse({
+    turnId: 'turn_rollback_test',
+    turnState,
+    beforeRespCount: 2,
+    lastBeforeResp: oldVent,
+    preExistingResponses: preExisting,
+    existingUserTurns: 2,
+    preExistingToolCards: new WeakSet(),
+    settleMs: 1000,
+    timeoutMs: 60000,
+    rollbackFailFastMs: 20000,
+  });
+
+  // Tick 1: oldVent is removed by Gemini Task cancel rollback -> last container shrinks back to oldComms!
+  containers = [oldComms];
+  for (let i = 0; i < 6; i++) {
+    fakeNow += 400;
+    for (const t of timers) if (t.active) t.fn();
+  }
+  // Tick 2: real new response arrives with [[VIEW_IMAGE:...]] ending (should fast-settle in 1s, not 25s!)
+  containers = [oldComms, freshReply];
+  for (let i = 0; i < 10; i++) {
+    fakeNow += 300;
+    for (const t of timers) if (t.active) t.fn();
+    tick += 1;
+  }
+
+  const res = await promise;
+  assert.strictEqual(res.targetResp, freshReply, 'Must NEVER capture rolled-back oldComms reply');
+  assert.ok(res.lastText.includes('Fresh reply after auto-vision'), 'Must return fresh reply text');
+  assert.ok(tick <= 10, 'Ending with [[VIEW_IMAGE:...]] must fast-settle without waiting 25s');
+}
+
 (async () => {
   await testChineseTaskCancelDialogConfirmed();
   await testEnglishTaskCancelDialogConfirmed();
   await testUnrelatedDialogIsNeverClicked();
   await testChatModeDirectStopWithoutDialog();
+  await testPreExistingResponsesNeverCapturedAfterRollback();
   console.log('test_dom_stop_dialog.cjs: all assertions passed');
 })().catch((err) => {
   console.error(err);

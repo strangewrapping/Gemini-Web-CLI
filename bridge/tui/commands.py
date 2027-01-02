@@ -83,13 +83,14 @@ def is_instant_local_command(raw_text: str) -> bool:
         "/cls", "/clear screen",
         "/deny", "/context", "/status", "/doctor",
         "/mcp", "/lsm", "/preview", "/media",
+        "/undo", "/unqueue",
     }:
         return True
     if any(
         low == cmd or low.startswith(cmd + " ")
         for cmd in (
             "/theme", "/lang", "/trace", "/browser", "/webwindow",
-            "/perm", "/permissions", "/allow", "/copy", "/queue",
+            "/perm", "/permissions", "/allow", "/copy", "/queue", "/undo", "/unqueue",
             "/cd", "/add-dir", "/preview", "/media",
         )
     ):
@@ -126,9 +127,28 @@ def run_local_command_direct(sess: Any, user_in: str, *, use_dedicated_client: b
         sess.writer.flush()
         return True
 
+    if low in {"/undo", "/unqueue"} or low.startswith("/undo ") or low.startswith("/unqueue "):
+        parts_u = low.split()
+        idx_u = int(parts_u[1]) if len(parts_u) >= 2 and parts_u[1].isdigit() else None
+        sess.undo_queued_item(index=idx_u, restore_to_composer=True)
+        return True
+
     if low == "/queue" or low.startswith("/queue "):
         arg = low.split(" ", 1)[1].strip() if " " in low else "list"
+        arg_parts = arg.split()
+        sub_q = arg_parts[0] if arg_parts else "list"
         is_en = get_language() == "en"
+        if sub_q in {"pop", "undo", "cancel"}:
+            idx_q = int(arg_parts[1]) if len(arg_parts) >= 2 and arg_parts[1].isdigit() else None
+            sess.undo_queued_item(index=idx_q, restore_to_composer=True)
+            return True
+        if sub_q in {"del", "rm", "remove", "delete"}:
+            if len(arg_parts) >= 2 and arg_parts[1].isdigit():
+                sess.undo_queued_item(index=int(arg_parts[1]), restore_to_composer=True)
+            else:
+                console.print("[#eab308]用法: /queue del <编号>（或直接按 Alt+U 撤回最后一条）[/]")
+                sess.writer.flush()
+            return True
         with sess.queue_lock:
             if arg in {"clear", "reset", "empty"}:
                 n = len(sess.pending_queue)
@@ -136,15 +156,6 @@ def run_local_command_direct(sess: Any, user_in: str, *, use_dedicated_client: b
                 msg = f"Cleared {n} queued message(s)." if is_en else f"已清空 {n} 条待发队列消息。"
                 console.print(f"[#22c55e]✓ {msg}[/]")
                 sess.show_toast(f"✓ {msg}")
-            elif arg == "pop":
-                if sess.pending_queue:
-                    dropped = sess.pending_queue.pop()
-                    prev = sess.cli_mod._truncate_for_cols(str(dropped.get("display") or "").splitlines()[0], 48)
-                    msg = f"Removed last queued item: {prev}" if is_en else f"已撤销最后一条排队消息: {prev}"
-                    console.print(f"[#eab308]{msg}[/]")
-                    sess.show_toast(msg)
-                else:
-                    console.print("[#7c85a6]Queue is empty.[/]" if is_en else "[#7c85a6]当前待发队列为空。[/]")
             else:
                 if not sess.pending_queue:
                     console.print("[#7c85a6]Queue is empty.[/]" if is_en else "[#7c85a6]当前待发队列为空（生成期间直接输入回车即可排队）。[/]")
@@ -155,7 +166,7 @@ def run_local_command_direct(sess: Any, user_in: str, *, use_dedicated_client: b
                         tag = "⚡ " if qitem.get("steer") else ""
                         prev = sess.cli_mod._truncate_for_cols(str(qitem.get("display") or "").replace("\n", " "), 72)
                         console.print(f"  [bold]{qi}.[/] {tag}{prev}")
-                    hint = "  Use /queue pop or /queue clear to manage." if is_en else "  可用 /queue pop 撤销末条，或 /queue clear 清空。"
+                    hint = "  Press Alt+U or use /undo, /queue del <N>, or /queue clear." if is_en else "  按 Alt+U 或输入 /undo 撤回末条（回填输入框），/queue del <编号> 删指定条，/queue clear 清空。"
                     console.print(f"[#7c85a6]{hint}[/]")
         sess.writer.flush()
         sess.invalidate()
