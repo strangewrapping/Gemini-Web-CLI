@@ -189,10 +189,13 @@ def build_workspace_bar(sess: Any) -> StyleAndTextTuples:
                 right.append((f"bold {pal['cyan']}", f" · Queued {q_cnt}" if is_en else f" · 排队 {q_cnt}"))
             if detail:
                 left_w_est = sum(max(0, get_cwidth(ch)) for _, txt in left for ch in txt)
-                avail = max(12, cols - left_w_est - len(lbl) - (32 if q_cnt > 0 else 22))
+                avail = max(12, cols - left_w_est - len(lbl) - (42 if q_cnt > 0 else 22))
                 if avail >= 14:
                     right.append((pal["muted"], " · " + sess.cli_mod._truncate_for_cols(detail, avail)))
-            right.append((pal["dim"], " (Alt+S steer · 2×Esc) " if is_en else " (Alt+S插话 · 双击Esc) "))
+            if q_cnt > 0:
+                right.append((pal["dim"], " (Alt+U undo · Alt+S steer · 2×Esc) " if is_en else " (Alt+U撤回 · Alt+S插话 · 双击Esc) "))
+            else:
+                right.append((pal["dim"], " (Alt+S steer · 2×Esc) " if is_en else " (Alt+S插话 · 双击Esc) "))
     elif sess.transcript.has_selection():
         is_en = get_language() == "en"
         right = [(f"bold {pal['cyan']}", "Selected · Ctrl+C copy / Esc clear " if is_en else "已选中文本 · 按 Ctrl+C 复制 / Esc 取消 ")]

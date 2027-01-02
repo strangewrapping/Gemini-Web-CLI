@@ -280,12 +280,57 @@ class TuiSession:
             q_pos = len(self.pending_queue)
         c_hi = "1;38;2;37;99;235" if is_lt else "1;38;2;56;189;248"
         c_txt = "38;2;82;82;91" if is_lt else "38;2;148;163;184"
-        lbl = f"Queued (#{q_pos} · sends after turn):" if is_en else f"已加入待发队列 (#{q_pos} · 本轮结束后自动发送):"
+        lbl = f"Queued (#{q_pos} · sends after turn · Alt+U undo):" if is_en else f"已加入待发队列 (#{q_pos} · 本轮结束后自动发送 · Alt+U 撤回):"
         self.transcript.append_ansi_lines(f"\033[{c_hi}m  ↳ {lbl}\033[0m \033[{c_txt}m{preview}\033[0m")
         self.show_toast(
-            f"Queued #{q_pos} (Alt+S to steer now)" if is_en else f"已排队 #{q_pos}（按 Alt+S 或 /steer 可立刻插话）",
+            f"Queued #{q_pos} (Alt+U undo · Alt+S steer)" if is_en else f"已排队 #{q_pos}（Alt+U 撤回 · Alt+S 立刻插话）",
             duration_s=3.0,
         )
+
+    def undo_queued_item(self, *, index: Optional[int] = None, restore_to_composer: bool = True) -> Optional[Dict[str, Any]]:
+        """Remove a queued message (last by default, or 1-based index) and optionally restore it to composer."""
+        is_en = get_language() == "en"
+        with self.queue_lock:
+            if not self.pending_queue:
+                self.show_toast("Queue is empty" if is_en else "当前待发队列为空")
+                return None
+            if index is None:
+                dropped = self.pending_queue.pop()
+            else:
+                if index < 1 or index > len(self.pending_queue):
+                    self.show_toast(
+                        f"Queue index #{index} out of range (1..{len(self.pending_queue)})"
+                        if is_en
+                        else f"排队编号 #{index} 超出范围（当前共 {len(self.pending_queue)} 条）"
+                    )
+                    return None
+                dropped = self.pending_queue.pop(index - 1)
+            remain = len(self.pending_queue)
+
+        disp = str(dropped.get("display") or "")
+        restored = False
+        if restore_to_composer and disp and self.input_buffer is not None and not self.input_buffer.text.strip():
+            self.input_buffer.text = disp
+            self.input_buffer.cursor_position = len(disp)
+            restored = True
+
+        prev = self.cli_mod._truncate_for_cols(disp.replace("\n", " "), 56)
+        is_lt = self.cli_mod.get_ui_theme() == "light"
+        c_warn = "1;38;2;180;83;9" if is_lt else "1;38;2;251;191;36"
+        c_txt = "38;2;82;82;91" if is_lt else "38;2;148;163;184"
+        if is_en:
+            suffix = " (restored to input)" if restored else ""
+            lbl = f"Dequeued{suffix} (remaining {remain}):"
+        else:
+            suffix = "（已回填到输入框）" if restored else ""
+            lbl = f"已撤回排队消息{suffix}（剩余 {remain} 条）:"
+        self.transcript.append_ansi_lines(f"\033[{c_warn}m  ↩ {lbl}\033[0m \033[{c_txt}m{prev}\033[0m")
+        self.show_toast(
+            f"↩ Dequeued{suffix}: {prev}" if is_en else f"↩ 已撤回排队{suffix}: {prev}",
+            duration_s=3.0,
+        )
+        self.invalidate()
+        return dropped
 
     def submit(self, display_text: str, expanded_text: Optional[str] = None, *, force_steer: bool = False) -> None:
         cleaned_disp = display_text.strip()

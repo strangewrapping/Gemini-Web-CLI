@@ -148,34 +148,80 @@ def test_resolve_and_load_vision_images_security_and_mtime_dedup(tmp_path: Path,
     assert res3.attached_labels == ["preview.png"]
 
 
-def test_execute_web_turn_auto_interrupts_when_model_keeps_streaming(tmp_path: Path, monkeypatch):
+def test_execute_web_turn_never_interrupts_task_mode_and_only_interrupts_chat_rambling(tmp_path: Path, monkeypatch):
     async def _run():
-        st = _make_state(tmp_path, monkeypatch)
-        ext, ws = _attach_fake_ext(st)
-        stop_calls: List[Dict[str, Any]] = []
+        # 1) Task mode MUST NEVER send STOP_TURN (Task cancel rolls back the entire turn!)
+        st_task = _make_state(tmp_path, monkeypatch)
+        ext_task, _ = _attach_fake_ext(st_task)
+        ext_task.chat_mode = "Task"
+        task_stop_calls: List[Dict[str, Any]] = []
 
-        async def _fake_send_ext_request(ext_arg, msg, timeout_s=25.0):
-            stop_calls.append(msg)
+        async def _fake_stop_task(ext_arg, msg, timeout_s=25.0):
+            task_stop_calls.append(msg)
             return {"ok": True, "clickedStop": True}
 
-        monkeypatch.setattr(st, "send_ext_request", _fake_send_ext_request)
+        monkeypatch.setattr(st_task, "send_ext_request", _fake_stop_task)
 
-        async def _producer():
-            while not st.active_turn_queues:
+        async def _task_producer():
+            while not st_task.active_turn_queues:
                 await asyncio.sleep(0.01)
-            tid, q = next(iter(st.active_turn_queues.items()))
+            tid, q = next(iter(st_task.active_turn_queues.items()))
             await q.put({"type": "STREAM_DELTA", "turnId": tid, "delta": "Checking render:\n[[VIEW_IMAGE: out/shot1.png]]\n"})
-            await asyncio.sleep(0.05)
-            await q.put({"type": "STREAM_DELTA", "turnId": tid, "delta": "[[VIEW_IMAGE: out/shot2.png]]\n"})
-            # Simulate a chatty model that fails to stop on its own
-            await asyncio.sleep(0.05)
-            await q.put({"type": "STREAM_DELTA", "turnId": tid, "delta": "Meanwhile let me guess..."})
+            await asyncio.sleep(0.3)
+            await q.put({"type": "TURN_DONE", "turnId": tid, "finalText": "Checking render:\n[[VIEW_IMAGE: out/shot1.png]]"})
 
-        prod = asyncio.create_task(_producer())
-        events: List[Dict[str, Any]] = []
+        p_task = asyncio.create_task(_task_producer())
+        ev_task: List[Dict[str, Any]] = []
         async for ev in execute_web_turn(
-            st,
-            ext,
+            st_task,
+            ext_task,
+            "check ui",
+            [],
+            apply_prefix=False,
+            auto_vision_enabled=True,
+            auto_vision_interrupt=True,
+            auto_vision_collect_window_s=0.15,
+        ):
+            ev_task.append(ev)
+        await p_task
+
+        assert task_stop_calls == [], "Task mode must never emit STOP_TURN on auto-vision"
+        done_t = [e for e in ev_task if e["kind"] == "done"]
+        assert len(done_t) == 1
+        assert done_t[0]["vision_interrupted"] is False
+        assert done_t[0]["vision_requests"] == ["out/shot1.png"]
+
+        # 2) Chat mode DOES interrupt if the model keeps rambling (>=80 chars) after [[VIEW_IMAGE:...]]
+        st_chat = _make_state(tmp_path, monkeypatch)
+        ext_chat, ws_chat = _attach_fake_ext(st_chat)
+        ext_chat.chat_mode = "Chat"
+        chat_stop_calls: List[Dict[str, Any]] = []
+
+        async def _fake_stop_chat(ext_arg, msg, timeout_s=25.0):
+            chat_stop_calls.append(msg)
+            return {"ok": True, "clickedStop": True}
+
+        monkeypatch.setattr(st_chat, "send_ext_request", _fake_stop_chat)
+
+        async def _chat_producer():
+            while not st_chat.active_turn_queues:
+                await asyncio.sleep(0.01)
+            tid, q = next(iter(st_chat.active_turn_queues.items()))
+            await q.put({"type": "STREAM_DELTA", "turnId": tid, "delta": "Checking render:\n[[VIEW_IMAGE: out/shot1.png]]\n"})
+            await asyncio.sleep(0.03)
+            await q.put({"type": "STREAM_DELTA", "turnId": tid, "delta": "[[VIEW_IMAGE: out/shot2.png]]\n"})
+            await asyncio.sleep(0.03)
+            await q.put({
+                "type": "STREAM_DELTA",
+                "turnId": tid,
+                "delta": "Meanwhile let me keep rambling and guessing what the screenshot probably looks like even though I should have stopped already for the bridge to attach it.\n",
+            })
+
+        p_chat = asyncio.create_task(_chat_producer())
+        ev_chat: List[Dict[str, Any]] = []
+        async for ev in execute_web_turn(
+            st_chat,
+            ext_chat,
             "check ui",
             [],
             apply_prefix=False,
@@ -183,17 +229,59 @@ def test_execute_web_turn_auto_interrupts_when_model_keeps_streaming(tmp_path: P
             auto_vision_interrupt=True,
             auto_vision_collect_window_s=0.2,
         ):
-            events.append(ev)
-        await prod
+            ev_chat.append(ev)
+        await p_chat
 
-        assert any(c.get("type") == "STOP_TURN" for c in stop_calls)
-        done_evs = [e for e in events if e["kind"] == "done"]
-        assert len(done_evs) == 1
-        assert done_evs[0]["vision_interrupted"] is True
-        assert done_evs[0]["vision_requests"] == ["out/shot1.png", "out/shot2.png"]
-        assert len(ws.sent) == 1
+        assert any(c.get("type") == "STOP_TURN" for c in chat_stop_calls)
+        done_c = [e for e in ev_chat if e["kind"] == "done"]
+        assert len(done_c) == 1
+        assert done_c[0]["vision_interrupted"] is True
+        assert done_c[0]["vision_requests"] == ["out/shot1.png", "out/shot2.png"]
+        assert len(ws_chat.sent) == 1
 
     asyncio.run(_run())
+
+
+def test_tui_queue_undo_and_restore_to_composer():
+    import threading
+    from types import SimpleNamespace
+    from prompt_toolkit.buffer import Buffer
+    from bridge.tui.commands import is_instant_local_command, run_local_command_direct
+    from bridge.tui.session import TuiSession
+
+    assert is_instant_local_command("/undo")
+    assert is_instant_local_command("/unqueue")
+    assert is_instant_local_command("/queue undo")
+    assert is_instant_local_command("/queue del 1")
+
+    sess = object.__new__(TuiSession)
+    sess.queue_lock = threading.Lock()
+    sess.pending_queue = [
+        {"display": "first queued", "expanded": "first queued", "steer": False},
+        {"display": "mistyped 1", "expanded": "mistyped 1", "steer": False},
+    ]
+    sess.input_buffer = Buffer()
+    sess.transcript = SimpleNamespace(append_ansi_lines=lambda *_a, **_k: None)
+    sess.cli_mod = SimpleNamespace(
+        _truncate_for_cols=lambda s, n: s[:n],
+        get_ui_theme=lambda: "light",
+    )
+    toasts: List[str] = []
+    sess.show_toast = lambda msg, duration_s=2.0: toasts.append(msg)
+    sess.invalidate = lambda: None
+    sess.make_console = lambda: SimpleNamespace(print=lambda *_a, **_k: None)
+    sess.writer = SimpleNamespace(flush=lambda: None)
+
+    # /undo pops last item and restores into empty composer
+    assert run_local_command_direct(sess, "/undo") is True
+    assert sess.input_buffer.text == "mistyped 1"
+    assert len(sess.pending_queue) == 1
+
+    # /queue del 1 removes first item without overwriting non-empty composer draft
+    assert run_local_command_direct(sess, "/queue del 1") is True
+    assert sess.input_buffer.text == "mistyped 1"
+    assert sess.pending_queue == []
+    assert any("撤回" in m or "Dequeued" in m for m in toasts)
 
 
 def test_stream_turn_chunks_auto_vision_end_to_end_continuation(tmp_path: Path, monkeypatch):

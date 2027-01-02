@@ -107,6 +107,13 @@ def build_keybindings(sess: Any) -> KeyBindings:
         buf.reset()
         sess.submit(text_to_send, expanded, force_steer=True)
 
+    @kb.add("escape", "u", eager=True)
+    @kb.add("escape", "U", eager=True)
+    def _on_alt_u_undo_queue(event) -> None:
+        if sess.trace_overlay_open:
+            return
+        sess.undo_queued_item(restore_to_composer=True)
+
     @kb.add("escape", "enter")
     @kb.add("c-j")
     @kb.add("escape", "[", "1", "3", ";", "2", "u")
