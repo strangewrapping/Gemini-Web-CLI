@@ -181,10 +181,14 @@
         }
       }
 
+      const cleanEditorText = function (el) {
+        return String((el && el.innerText) || '').replace(/[\u200b-\u200d\ufeff]/g, '').trim();
+      };
+
       if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
       if (text) await D.insertTextAtCursor(editor, text);
       if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
-      if (text && !(editor.innerText || '').trim()) {
+      if (text && !cleanEditorText(editor)) {
         turnState.emitError('input_failed', 'Could not enter the prompt into the Gemini composer.');
         return;
       }
@@ -197,13 +201,16 @@
       const preSubmitConvId = D.extractConversationIdFromUrl((typeof location !== 'undefined' && location.href) || '');
       const hadNonEmptyPrompt = !!String(text || '').trim();
       const hadSpinnerBefore = !!(D.hasActiveToolOrThinkingSpinner && D.hasActiveToolOrThinkingSpinner(document));
+      const beforeThoughtCount = (typeof document !== 'undefined' && document.querySelectorAll) ? document.querySelectorAll('model-thoughts').length : 0;
       const isHeavySubmit = String(text || '').length > 3000 || !!(prefixConfig && prefixConfig.apply) || images.length > 0;
-      const submitAckTimeoutMs = Math.max(2000, Number(payload.submitAckTimeoutMs) || (isHeavySubmit ? 25000 : 12000));
+      const explicitAckMs = Number(payload.submitAckTimeoutMs) || 0;
+      const submitAckTimeoutMs = Math.max(2000, explicitAckMs || (isHeavySubmit ? 35000 : 15000));
+      const maxSubmitAckMs = explicitAckMs ? submitAckTimeoutMs : (isHeavySubmit ? 60000 : 25000);
       let sent = false;
-      const sendDeadline = Date.now() + (turnHasVideo ? 35000 : 5000);
+      const sendDeadline = Date.now() + (turnHasVideo ? 35000 : (images.length > 0 ? 15000 : 5000));
       while (Date.now() < sendDeadline) {
         if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
-        if (turnHasVideo && D.hasUploadSpinner(editor)) { await D.sleep(250); continue; }
+        if (images.length > 0 && D.hasUploadSpinner && D.hasUploadSpinner(editor)) { await D.sleep(250); continue; }
         const sendBtn = D.findSendButton();
         if (sendBtn) {
           if (turnState.cancelled) { try { D.clearEditor(editor); } catch (e) {} return; }
@@ -221,6 +228,9 @@
 
       const isSubmitAccepted = function (clearPolls) {
         if (D.isStopButtonVisible() || D.getResponseContainers().length > beforeRespCount || D.countExistingUserTurns() > existingUserTurns) {
+          return true;
+        }
+        if (typeof document !== 'undefined' && document.querySelectorAll && document.querySelectorAll('model-thoughts').length > beforeThoughtCount) {
           return true;
         }
         if (!hadSpinnerBefore && D.hasActiveToolOrThinkingSpinner && D.hasActiveToolOrThinkingSpinner(document)) {
@@ -244,7 +254,7 @@
         while (Date.now() < enterDeadline && !turnState.cancelled) {
           await D.sleep(250);
           const edNow = D.findEditor() || editor;
-          clearPolls = (hadNonEmptyPrompt && edNow && !(edNow.innerText || '').trim()) ? (clearPolls + 1) : 0;
+          clearPolls = (hadNonEmptyPrompt && edNow && !cleanEditorText(edNow)) ? (clearPolls + 1) : 0;
           if (isSubmitAccepted(clearPolls)) break;
         }
         if (turnState.cancelled) return;
@@ -253,16 +263,29 @@
           return;
         }
       } else {
-        const ackDeadline = Date.now() + submitAckTimeoutMs;
+        const submitStartedAt = Date.now();
+        let ackDeadline = submitStartedAt + submitAckTimeoutMs;
+        const hardAckDeadline = submitStartedAt + maxSubmitAckMs;
         let clearPolls = 0;
+        let retriedClick = false;
         while (Date.now() < ackDeadline && !turnState.cancelled) {
           const edNow = D.findEditor() || editor;
-          clearPolls = (hadNonEmptyPrompt && edNow && !(edNow.innerText || '').trim()) ? (clearPolls + 1) : 0;
+          const curTxt = cleanEditorText(edNow);
+          clearPolls = (hadNonEmptyPrompt && edNow && !curTxt) ? (clearPolls + 1) : 0;
           if (isSubmitAccepted(clearPolls)) break;
           const submitErr = D.detectComposerOrPageError(null);
           if (submitErr) {
             turnState.emitError(submitErr.code, submitErr.error);
             return;
+          }
+          const sendBtnNow = D.findSendButton();
+          const uploadingNow = !!(D.hasUploadSpinner && D.hasUploadSpinner(edNow));
+          const inFlight = !sendBtnNow || uploadingNow || (hadNonEmptyPrompt && !curTxt);
+          if (inFlight && ackDeadline < hardAckDeadline && (ackDeadline - Date.now()) < 3000) {
+            ackDeadline = Math.min(hardAckDeadline, Date.now() + 8000);
+          } else if (!retriedClick && !inFlight && sendBtnNow && curTxt.length >= 4 && (Date.now() - submitStartedAt) >= 4000) {
+            retriedClick = true;
+            D.dispatchRealClick(sendBtnNow);
           }
           await D.sleep(250);
         }
