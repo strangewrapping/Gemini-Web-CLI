@@ -12,10 +12,21 @@
     const beforeRespCount = ctx.beforeRespCount;
     const lastBeforeResp = ctx.lastBeforeResp;
     const preExistingResponses = (ctx.preExistingResponses instanceof WeakSet) ? ctx.preExistingResponses : null;
+    const preExistingUserQueries = (ctx.preExistingUserQueries instanceof WeakSet) ? ctx.preExistingUserQueries : null;
     const isFreshResponseNode = function (node) {
       if (!node) return false;
       if (preExistingResponses) return !preExistingResponses.has(node);
       return node !== lastBeforeResp;
+    };
+    const hasFreshUserQuery = function () {
+      const curUsers = D.getUserQueryContainers ? D.getUserQueryContainers() : [];
+      if (curUsers.length > existingUserTurns) return true;
+      if (preExistingUserQueries) {
+        for (const u of curUsers) {
+          if (u && !preExistingUserQueries.has(u)) return true;
+        }
+      }
+      return false;
     };
     const existingUserTurns = ctx.existingUserTurns;
     const settleMs = ctx.settleMs;
@@ -319,7 +330,7 @@
         } else if (
           rollbackFailFastMs > 0 && !stopVisible && !spinning && activeCards.length === 0 &&
           !targetResp && !hasResponseContent &&
-          D.countExistingUserTurns() <= existingUserTurns && D.getResponseContainers().length <= beforeRespCount
+          !hasFreshUserQuery() && !currentResps.some(isFreshResponseNode)
         ) {
           idleNoTurnPolls += 1;
           if (!idleNoTurnSince) {
