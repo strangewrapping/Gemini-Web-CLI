@@ -10,6 +10,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 CONFIG_PATH="$ROOT/config.json"
 
+FORCE=0
+for arg in "$@"; do
+  if [[ "$arg" == "--force" || "$arg" == "-f" ]]; then
+    FORCE=1
+  fi
+done
+
+if [[ "$FORCE" -eq 0 ]]; then
+  OTHER_CLI="$(ps -ax -o pid=,command= 2>/dev/null | awk -v p1="$$" -v p2="${PPID:-0}" '$1 != p1 && $1 != p2 && $0 ~ /(^|[[:space:]])-m[[:space:]]+bridge\.cli([[:space:]]|$)/ { print $1 }' || true)"
+  if [[ -n "$OTHER_CLI" ]]; then
+    echo "[Stop-All] Skipped: active bridge.cli process(es) still running ($OTHER_CLI). Pass --force to stop anyway."
+    exit 0
+  fi
+fi
+
 STATUS=0
 bash "$SCRIPT_DIR/stop-bridge.sh" || STATUS=$?
 
