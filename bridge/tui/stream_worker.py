@@ -152,6 +152,72 @@ def stream_turn(sess: Any, prompt_text: str) -> Tuple[int, str]:
                             has_output = True
                             emit_tool_event(sess, b_ev, started_at, emitted_tool_keys)
                             continue
+                        if isinstance(b_ev, dict) and b_ev.get("type") == "AUTO_VISION":
+                            has_output = True
+                            streamer.flush()
+                            v_st = str(b_ev.get("status") or "")
+                            v_hop = int(b_ev.get("hop") or 0)
+                            v_max = int(b_ev.get("max_hops") or 3)
+                            v_int = bool(b_ev.get("interrupted"))
+                            v_att = [str(x) for x in (b_ev.get("attached") or []) if str(x)]
+                            v_err = [str(x) for x in (b_ev.get("errors") or []) if str(x)]
+                            v_skip = [str(x) for x in (b_ev.get("skipped") or []) if str(x)]
+                            is_lt = sess.cli_mod.get_ui_theme() == "light"
+                            c_c = "38;2;37;99;235" if is_lt else "38;2;56;189;248"
+                            w_c = "38;2;180;83;9" if is_lt else "38;2;251;191;36"
+                            m_c = "38;2;82;82;91" if is_lt else "38;2;148;163;184"
+                            if v_st == "continuing":
+                                has_answer = False
+                                thought_buf = ""
+                                thought_steps = []
+                                last_milestone_lines = []
+                                thought_block_seq += 1
+                                thought_block_id = f"thought_{int(time.time() * 1000)}_{thought_block_seq}"
+                                in_expanded_thought = False
+                                thought_started = None
+                                mode_lbl = "已自动中断并上传" if v_int else "已自动上传"
+                                files_lbl = "、".join(v_att[:4]) + (f" 等 {len(v_att)} 张" if len(v_att) > 4 else "")
+                                sess.transcript.append_ansi_lines("")
+                                if v_att:
+                                    sess.transcript.append_ansi_lines(
+                                        f"  \033[1;{c_c}m◎  自动看图 ({v_hop}/{v_max})\033[0m "
+                                        f"\033[{m_c}m{mode_lbl} {files_lbl}，继续会话…\033[0m"
+                                    )
+                                else:
+                                    sess.transcript.append_ansi_lines(
+                                        f"  \033[1;{w_c}m◎  自动看图 ({v_hop}/{v_max})\033[0m "
+                                        f"\033[{m_c}m图片加载失败，已回传路径提示让模型修正…\033[0m"
+                                    )
+                                if v_err:
+                                    sess.transcript.append_ansi_lines(
+                                        f"    \033[{w_c}m· 跳过/失败: {'; '.join(v_err[:2])}\033[0m"
+                                    )
+                                if v_skip:
+                                    sess.transcript.append_ansi_lines(
+                                        f"    \033[{m_c}m· 未改动重复图已跳过: {', '.join(v_skip[:2])}\033[0m"
+                                    )
+                                with sess.busy_lock:
+                                    sess.busy_state["phase"] = "Thinking"
+                                    sess.busy_state["detail"] = f"自动看图 {v_hop}/{v_max}: {v_att[0]}" if v_att else f"自动看图 {v_hop}/{v_max}"
+                                    sess.busy_state["last_thought"] = ""
+                                    sess.busy_state["started_at"] = time.monotonic()
+                            elif v_st == "hop_limit":
+                                sess.transcript.append_ansi_lines(
+                                    f"  \033[1;{w_c}m◎  自动看图已达上限 ({v_hop}/{v_max})\033[0m "
+                                    f"\033[{m_c}m可用 /vision hops <1-8> 调高上限，或直接回复继续。\033[0m"
+                                )
+                            elif v_st == "all_duplicates":
+                                sess.transcript.append_ansi_lines(
+                                    f"  \033[1;{m_c}m◎  自动看图跳过\033[0m "
+                                    f"\033[{m_c}m请求的图片未发生变化且本轮已查看，避免重复上传。\033[0m"
+                                )
+                            elif v_st == "error_limit":
+                                sess.transcript.append_ansi_lines(
+                                    f"  \033[1;{w_c}m◎  自动看图终止\033[0m "
+                                    f"\033[{m_c}m连续无法读取目标图片 ({'; '.join(v_err[:2])})。\033[0m"
+                                )
+                            sess.invalidate()
+                            continue
                         if isinstance(b_ev, dict) and b_ev.get("type") == "TURN_STAGE":
                             stg = str(b_ev.get("stage") or "")
                             w_c = "38;2;180;83;9" if sess.cli_mod.get_ui_theme() == "light" else "38;2;251;191;36"

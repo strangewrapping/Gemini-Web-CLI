@@ -73,6 +73,7 @@ class SessionMetrics:
     last_handoff_meta: Dict[str, Any] = field(default_factory=dict)
     last_failed_prompt: str = ""
     last_error: str = ""
+    vision_protocol_injected: bool = False
 
     def total_est_tokens(self, tokens_per_tool: int = 2000, *, include_live: bool = True) -> int:
         settled = self.est_input_tokens + self.est_output_tokens + self.tool_card_count * tokens_per_tool
@@ -93,6 +94,7 @@ class SessionMetrics:
         self.est_output_tokens = 0
         self.clear_live_turn()
         self.last_error = ""
+        self.vision_protocol_injected = False
 
 
 class BridgeState:
@@ -310,6 +312,7 @@ class BridgeState:
             "capabilities": {
                 "guarded_mcp_turn": True, "inline_images": True, "lease_watchdog": True,
                 "shutdown_api": True, "rename_conversation": True, "delete_conversation": True,
+                "auto_vision": True,
             },
             "min_extension_version": MIN_EXTENSION_VERSION,
             "extension_outdated": bool(ext and is_extension_outdated(ext.version, MIN_EXTENSION_VERSION)),

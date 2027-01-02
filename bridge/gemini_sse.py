@@ -494,7 +494,7 @@ def parse_slash_directive(text: str) -> SlashDirective:
     elif cmd == "doctor":
         cmd = "status"
 
-    if cmd in {"status", "model", "think", "mode", "usage", "history", "new", "handoff", "context", "raw", "web", "mcp"}:
+    if cmd in {"status", "model", "think", "mode", "usage", "history", "new", "handoff", "context", "vision", "raw", "web", "mcp"}:
         return SlashDirective(command=cmd, arg=arg)
 
     return SlashDirective(command=None, arg=stripped)

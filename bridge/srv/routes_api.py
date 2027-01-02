@@ -92,13 +92,31 @@ def register_api_routes(app: FastAPI, state: Any, verify_api_auth: Any) -> None:
         patch = await request.json()
         if not isinstance(patch, dict):
             raise HTTPException(status_code=400, detail="Expected JSON object.")
-        for section in ("mcp_prefix", "media", "stream", "context_guard", "ui"):
+        for section in ("mcp_prefix", "media", "auto_vision", "stream", "context_guard", "ui"):
             if section in patch and isinstance(patch[section], dict):
                 cur = dict(state.config.get(section) or {})
                 cur.update(patch[section])
                 if section == "mcp_prefix":
                     if "enabled" in cur:
                         cur["enabled"] = bool(cur["enabled"])
+                if section == "auto_vision":
+                    if "enabled" in cur:
+                        cur["enabled"] = bool(cur["enabled"])
+                    if "auto_interrupt" in cur:
+                        cur["auto_interrupt"] = bool(cur["auto_interrupt"])
+                    if "max_hops" in cur:
+                        try:
+                            cur["max_hops"] = max(1, min(8, int(cur["max_hops"])))
+                        except Exception:
+                            cur["max_hops"] = 3
+                    if "collect_window_s" in cur:
+                        try:
+                            cur["collect_window_s"] = round(max(0.2, min(5.0, float(cur["collect_window_s"]))), 2)
+                        except Exception:
+                            cur["collect_window_s"] = 1.2
+                    if "extra_roots" in cur:
+                        raw_er = cur["extra_roots"]
+                        cur["extra_roots"] = [str(p).strip() for p in raw_er if str(p or "").strip()] if isinstance(raw_er, list) else []
                 if section == "context_guard":
                     raw_cg = patch["context_guard"]
                     if "hard_warn_tokens" in raw_cg:
